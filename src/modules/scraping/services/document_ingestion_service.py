@@ -169,7 +169,12 @@ class DocumentIngestionService:
 
         if self._http_client is not None:
             buffer, content_disposition = await self._stream_download(
-                self._http_client, effective_url
+                self._http_client,
+                effective_url,
+                host=validated.host,
+                resolved_ip=validated.resolved_ip,
+                scheme=validated.scheme,
+                port=validated.port,
             )
         else:
             # [OMA-W006-T005] Enforce follow_redirects=False to prevent SSRF bypass via unvalidated redirects
@@ -177,7 +182,12 @@ class DocumentIngestionService:
                 timeout=30.0, follow_redirects=False
             ) as client:
                 buffer, content_disposition = await self._stream_download(
-                    client, effective_url
+                    client,
+                    effective_url,
+                    host=validated.host,
+                    resolved_ip=validated.resolved_ip,
+                    scheme=validated.scheme,
+                    port=validated.port,
                 )
 
         # 3. Stream validation via FileValidatorService (magic bytes, zip bomb, footer)
@@ -254,9 +264,18 @@ class DocumentIngestionService:
         self,
         client: httpx.AsyncClient,
         url: str,
+        *,
+        host: str | None = None,
+        resolved_ip: str | None = None,
+        scheme: str | None = None,
+        port: int | None = None,
     ) -> tuple[bytearray, str | None]:
         """Streams URL enforcing 25 MB maximum byte ceiling and safe redirect traversal."""
         current_url = url
+        current_host = host
+        current_ip = resolved_ip
+        current_scheme = scheme
+        current_port = port
         redirect_hops = 0
         max_redirect_hops = 5
         # [OMA-W004-FIX-CYCLE-2] Canonicalize current URL before circular redirect comparison
@@ -264,10 +283,32 @@ class DocumentIngestionService:
         visited: set[str] = {canonical_current}
 
         while True:
+            request_url = current_url
+            request_headers: dict[str, str] | None = None
+            request_extensions: dict[str, Any] | None = None
+            if current_ip and current_host and current_scheme and current_port:
+                (
+                    request_url,
+                    request_headers,
+                    request_extensions,
+                ) = LinkValidatorService.build_pinned_request_target(
+                    canonical_url=current_url,
+                    host=current_host,
+                    resolved_ip=current_ip,
+                    scheme=current_scheme,
+                    port=current_port,
+                )
+
             try:
-                stream_ctx = client.stream("GET", current_url, follow_redirects=False)
+                stream_ctx = client.stream(
+                    "GET",
+                    request_url,
+                    headers=request_headers,
+                    extensions=request_extensions,
+                    follow_redirects=False,
+                )
             except TypeError:
-                stream_ctx = client.stream("GET", current_url)
+                stream_ctx = client.stream("GET", request_url)
 
             async with stream_ctx as response:
                 is_redirect = response.status_code in (
@@ -311,6 +352,10 @@ class DocumentIngestionService:
                         redirect_url, allow_redirects=False
                     )
                     current_url = validated.canonical_url
+                    current_host = validated.host
+                    current_ip = validated.resolved_ip
+                    current_scheme = validated.scheme
+                    current_port = validated.port
                     continue
 
                 response.raise_for_status()

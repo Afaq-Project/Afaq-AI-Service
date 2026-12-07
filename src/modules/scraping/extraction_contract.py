@@ -1,8 +1,40 @@
 # [OMA-SCRAPING-T1] Versioned extraction contract for template-driven scraping
 
-from typing import Any, Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    AfterValidator,
+    AnyUrl,
+    BaseModel,
+    ConfigDict,
+    Field,
+    TypeAdapter,
+    model_validator,
+)
+
+MAX_TEXT_FIELD_LENGTH: int = 200_000
+
+_SOURCE_URL_ADAPTER: TypeAdapter[AnyUrl] = TypeAdapter(AnyUrl)
+
+
+def _validate_source_url(value: str) -> str:
+    """Validate URI format while preserving the publisher-original string verbatim."""
+    if any(ch.isspace() for ch in value):
+        raise ValueError("source_url must be a valid URI without whitespace.")
+    _SOURCE_URL_ADAPTER.validate_python(value)
+    return value
+
+
+BoundedText = Annotated[str, Field(max_length=MAX_TEXT_FIELD_LENGTH)]
+SourceUrl = Annotated[
+    str,
+    Field(
+        min_length=1,
+        max_length=MAX_TEXT_FIELD_LENGTH,
+        json_schema_extra={"format": "uri"},
+    ),
+    AfterValidator(_validate_source_url),
+]
 
 
 class RawOpportunityPayload(BaseModel):
@@ -14,23 +46,24 @@ class RawOpportunityPayload(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    title: str | None = None
-    description: str | None = None
-    provider_institution_name: str | None = None
-    opportunity_type_raw: str | None = None
-    eligibility_text: str | None = None
-    application_url_candidate: str | None = None
-    source_url: str
-    funding_amount_raw: str | None = None
-    funding_currency_raw: str | None = None
-    funding_description: str | None = None
-    deadline_raw: str | None = None
+    schema_version: Literal["1.0"]
+    title: BoundedText | None = None
+    description: BoundedText | None = None
+    provider_institution_name: BoundedText | None = None
+    opportunity_type_raw: BoundedText | None = None
+    eligibility_text: BoundedText | None = None
+    application_url_candidate: BoundedText | None = None
+    source_url: SourceUrl
+    funding_amount_raw: BoundedText | None = None
+    funding_currency_raw: BoundedText | None = None
+    funding_description: BoundedText | None = None
+    deadline_raw: BoundedText | None = None
     is_remote: bool | None = None
-    eligible_countries: list[str] = Field(default_factory=list)
-    study_locations: list[str] = Field(default_factory=list)
-    education_levels: list[str] = Field(default_factory=list)
-    majors: list[str] = Field(default_factory=list)
-    special_statuses: list[str] = Field(default_factory=list)
+    eligible_countries: list[BoundedText] = Field(default_factory=list)
+    study_locations: list[BoundedText] = Field(default_factory=list)
+    education_levels: list[BoundedText] = Field(default_factory=list)
+    majors: list[BoundedText] = Field(default_factory=list)
+    special_statuses: list[BoundedText] = Field(default_factory=list)
 
 
 RAW_OPPORTUNITY_PAYLOAD_VERSION: str = "1.0"
@@ -72,7 +105,9 @@ class Level2FieldSpec(BaseModel):
 
 
 # Field names allowed in a Level 2 template must map to RawOpportunityPayload.
-LEVEL2_ALLOWED_FIELDS: frozenset[str] = frozenset(RawOpportunityPayload.model_fields.keys())
+LEVEL2_ALLOWED_FIELDS: frozenset[str] = frozenset(
+    RawOpportunityPayload.model_fields.keys()
+) - {"schema_version"}
 
 
 class Level2TemplateContract(BaseModel):

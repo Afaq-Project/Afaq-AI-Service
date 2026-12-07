@@ -3,6 +3,7 @@
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from bs4 import BeautifulSoup
 from prisma.models import ScrapingTemplate
 
 from src.modules.infrastructure.llm.base import (
@@ -18,6 +19,7 @@ from src.modules.scraping.services.template_engine_service import (
 )
 from src.modules.scraping.services.template_engine_service.matcher import (
     evaluate_gate_3_text_bounds,
+    extract_level_2_detail,
 )
 from src.modules.security.exceptions import (
     ERR_SELECTOR_SYNTAX_INVALID,
@@ -240,6 +242,77 @@ def test_extract_level_2_detail():
     assert field_results["title"] is True
     assert field_results["deadline"] is True
     assert field_results["missing_field"] is False
+
+
+def test_extract_level_2_detail_list_valued_fields():
+    """Ensures all five list-valued contract fields return lists while scalar fields remain scalar."""
+    html = """
+    <html><body>
+        <article class="grant-detail">
+            <h1 class="scholarship-title">Global Merit Award</h1>
+            <h1 class="scholarship-title">Duplicate Title Ignored</h1>
+            <div class="host-uni">Imperial College London</div>
+            <ul class="countries">
+                <li>Egypt</li>
+                <li>Jordan</li>
+                <li>Egypt</li>
+            </ul>
+            <div class="locations">
+                <span class="loc">United Kingdom</span>
+                <span class="loc">Germany</span>
+            </div>
+            <ol class="levels">
+                <li>Masters</li>
+                <li>PhD</li>
+            </ol>
+            <span class="major">Computer Science</span>
+            <span class="major">Data Science</span>
+            <span class="status">Refugees</span>
+            <span class="status">Women in STEM</span>
+        </article>
+    </body></html>
+    """
+    selectors = {
+        "title": ".scholarship-title",
+        "host_institution": ".host-uni",
+        "eligible_countries": ".countries",
+        "study_locations": ".loc",
+        "education_levels": ".levels",
+        "majors": ".major",
+        "special_statuses": ".status",
+    }
+    template = ScrapingTemplate.model_construct(
+        id="tpl_detail_lists",
+        level=2,
+        version=1,
+        template_schema={"schema_name": "detail_v2", "selectors": selectors},
+    )
+
+    result = extract_level_2_detail(
+        BeautifulSoup(html, "html.parser"), template, selectors
+    )
+
+    assert result.success is True
+    assert result.data["title"] == "Global Merit Award"
+    assert isinstance(result.data["title"], str)
+    assert result.data["host_institution"] == "Imperial College London"
+    assert isinstance(result.data["host_institution"], str)
+
+    assert result.data["eligible_countries"] == ["Egypt", "Jordan"]
+    assert result.data["study_locations"] == ["United Kingdom", "Germany"]
+    assert result.data["education_levels"] == ["Masters", "PhD"]
+    assert result.data["majors"] == ["Computer Science", "Data Science"]
+    assert result.data["special_statuses"] == ["Refugees", "Women in STEM"]
+
+    field_results = result.data["field_results"]
+    for list_field in (
+        "eligible_countries",
+        "study_locations",
+        "education_levels",
+        "majors",
+        "special_statuses",
+    ):
+        assert field_results[list_field] is True
 
 
 # [OMA-W005-T028] Test extraction failure when HTML content is empty

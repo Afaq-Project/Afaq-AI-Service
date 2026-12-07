@@ -219,30 +219,57 @@ class CrawlerService:
         req = route.request
         req_url = req.url
         parsed = urllib.parse.urlsplit(req_url)
-        host = parsed.hostname or ""
+        scheme = (parsed.scheme or "").lower()
+
+        if scheme in ("data", "blob", "about"):
+            await route.continue_()
+            return
+
+        if scheme not in ("http", "https"):
+            logger.debug("Aborted unsupported scheme sub-request: %s", scheme)
+            await route.abort("blockedbyclient")
+            return
+
+        host = (parsed.hostname or "").rstrip(".")
+        lower_host = host.lower()
+        if not host:
+            logger.debug("Aborted sub-request missing hostname: %s", req_url)
+            await route.abort("blockedbyclient")
+            return
 
         # [OMA-W005-T012] Enforce Anti-SSRF: abort sub-requests attempting to reach private/loopback IPs
         # [OMA-W006-T005] Use public is_ip_blocked helper on LinkValidatorService
+        is_ip_literal = False
         try:
             ipaddress.ip_address(host)
+            is_ip_literal = True
+        except ValueError:
+            pass
+
+        if is_ip_literal:
             if LinkValidatorService.is_ip_blocked(host):
                 logger.debug("Aborted SSRF sub-request to non-public host: %s", host)
                 await route.abort("blockedbyclient")
                 return
-        except ValueError:
-            if host.lower() in (
+        elif (
+            lower_host
+            in (
                 "localhost",
                 "127.0.0.1",
                 "::1",
                 "ip6-localhost",
                 "ip6-loopback",
-            ):
-                logger.debug("Aborted SSRF sub-request to loopback host: %s", host)
-                await route.abort("blockedbyclient")
-                return
+                "metadata.google.internal",
+            )
+            or lower_host.endswith(".localhost")
+            or lower_host.endswith(".local")
+            or lower_host.endswith(".internal")
+        ):
+            logger.debug("Aborted SSRF sub-request to internal/loopback host: %s", host)
+            await route.abort("blockedbyclient")
+            return
 
         # Block tracking and advertising domains to conserve bandwidth and memory
-        lower_host = host.lower()
         if any(tracker in lower_host for tracker in TRACKING_DOMAINS):
             logger.debug("Aborted tracker sub-request: %s", lower_host)
             await route.abort("blockedbyclient")
@@ -252,6 +279,18 @@ class CrawlerService:
         if block_media and req.resource_type in ("image", "media", "font"):
             await route.abort("blockedbyclient")
             return
+
+        # Resolve non-literal hostnames asynchronously and reject non-public destinations
+        if not is_ip_literal:
+            port = parsed.port or (443 if scheme == "https" else 80)
+            try:
+                await LinkValidatorService.resolve_public_ip(host, port)
+            except Exception as exc:
+                logger.debug(
+                    "Aborted SSRF/unresolvable sub-request to %s: %s", host, exc
+                )
+                await route.abort("blockedbyclient")
+                return
 
         await route.continue_()
 
@@ -292,14 +331,20 @@ class CrawlerService:
         selector = navigation.get("selector")
         if nav_type == "tab" and selector:
             # Validate selector format: must be a CSS selector, not code
-            if not isinstance(selector, str) or ";" in selector or "javascript:" in selector.lower():
+            if (
+                not isinstance(selector, str)
+                or ";" in selector
+                or "javascript:" in selector.lower()
+            ):
                 logger.warning("Invalid catalog selector: %s", selector)
                 return await page.content()
             try:
                 await page.click(selector, timeout=5000)
                 await page.wait_for_load_state("domcontentloaded")
             except Exception as exc:
-                logger.warning("Catalog tab activation failed for %s: %s", selector, exc)
+                logger.warning(
+                    "Catalog tab activation failed for %s: %s", selector, exc
+                )
         return await page.content()
 
     # [OMA-W005-T013] DOM-level static unhiding helper using BeautifulSoup

@@ -21,6 +21,15 @@ CONTAINER_SELECTOR_KEYS: tuple[str, ...] = (
     "listing_container",
     "root_container",
 )
+LIST_VALUED_LEVEL2_FIELDS: frozenset[str] = frozenset(
+    {
+        "eligible_countries",
+        "study_locations",
+        "education_levels",
+        "majors",
+        "special_statuses",
+    }
+)
 
 
 def unwrap_json(raw: Any) -> dict[str, Any]:
@@ -176,6 +185,32 @@ def extract_first_value(context: BeautifulSoup | Any, field_name: str, sel: str)
     return ""
 
 
+def extract_list_values(context: BeautifulSoup | Any, sel: str) -> list[str]:
+    """Extracts all non-empty text values matching selector as a list of strings."""
+    try:
+        nodes = context.select(sel)
+    except Exception:
+        return []
+
+    values: list[str] = []
+    seen: set[str] = set()
+    for node in nodes:
+        if getattr(node, "name", None) in ("ul", "ol"):
+            li_nodes = node.find_all("li")
+            if li_nodes:
+                for li in li_nodes:
+                    val = li.get_text(strip=True)
+                    if val and val not in seen:
+                        seen.add(val)
+                        values.append(val)
+                continue
+        val = node.get_text(strip=True)
+        if val and val not in seen:
+            seen.add(val)
+            values.append(val)
+    return values
+
+
 def match_template_deterministic(
     html: str, templates: list[ScrapingTemplate]
 ) -> ScrapingTemplate | None:
@@ -288,16 +323,21 @@ def extract_level_2_detail(
     template: ScrapingTemplate,
     selectors: dict[str, str],
 ) -> ExtractionResult:
-    """Extracts Level 2 scalar educational and grant fields."""
+    """Extracts Level 2 scalar and list-valued educational and grant fields."""
     extracted_data: dict[str, Any] = {}
     field_results: dict[str, bool] = {}
 
     for field, sel in selectors.items():
         if field in CONTAINER_SELECTOR_KEYS:
             continue
-        val = extract_first_value(soup, field, sel)
-        extracted_data[field] = val
-        field_results[field] = bool(val and val.strip())
+        if field in LIST_VALUED_LEVEL2_FIELDS:
+            list_val = extract_list_values(soup, sel)
+            extracted_data[field] = list_val
+            field_results[field] = bool(list_val)
+        else:
+            val = extract_first_value(soup, field, sel)
+            extracted_data[field] = val
+            field_results[field] = bool(val and val.strip())
 
     extracted_data["field_results"] = field_results
     extracted_data["_field_results"] = field_results

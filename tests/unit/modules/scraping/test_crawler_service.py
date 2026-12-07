@@ -100,6 +100,86 @@ async def test_route_interception_ssrf_and_trackers():
     route_ok.continue_.assert_awaited_once()
 
 
+def _make_route_mock(url: str, resource_type: str = "fetch") -> MagicMock:
+    route = MagicMock()
+    route.abort = AsyncMock()
+    route.continue_ = AsyncMock()
+    req = MagicMock()
+    req.url = url
+    req.resource_type = resource_type
+    route.request = req
+    return route
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "resolved_ip",
+    ["10.0.0.1", "169.254.169.254"],
+)
+async def test_route_interception_aborts_on_private_or_link_local_dns_resolution(
+    resolved_ip: str,
+):
+    """Aborts sub-request when async DNS resolution returns a private or link-local IP."""
+    import asyncio
+    import socket
+
+    route = _make_route_mock("https://rebind.example.edu/api/data")
+    addr_info = [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", (resolved_ip, 443)),
+    ]
+
+    with patch.object(
+        asyncio.get_running_loop(),
+        "getaddrinfo",
+        new=AsyncMock(return_value=addr_info),
+    ):
+        await CrawlerService._handle_route_interception(route, block_media=False)
+
+    route.abort.assert_awaited_once_with("blockedbyclient")
+    route.continue_.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_route_interception_allows_public_dns_resolution():
+    """Allows sub-request when async DNS resolution returns a public IP."""
+    import asyncio
+    import socket
+
+    route = _make_route_mock("https://scholarships.example.edu/api/data")
+    addr_info = [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443)),
+    ]
+
+    with patch.object(
+        asyncio.get_running_loop(),
+        "getaddrinfo",
+        new=AsyncMock(return_value=addr_info),
+    ):
+        await CrawlerService._handle_route_interception(route, block_media=False)
+
+    route.abort.assert_not_awaited()
+    route.continue_.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_route_interception_fails_closed_on_dns_resolution_error():
+    """Aborts sub-request (fail-closed) when async DNS resolution raises an error."""
+    import asyncio
+    import socket
+
+    route = _make_route_mock("https://unresolvable.example.edu/api/data")
+
+    with patch.object(
+        asyncio.get_running_loop(),
+        "getaddrinfo",
+        new=AsyncMock(side_effect=socket.gaierror("DNS lookup failed")),
+    ):
+        await CrawlerService._handle_route_interception(route, block_media=False)
+
+    route.abort.assert_awaited_once_with("blockedbyclient")
+    route.continue_.assert_not_awaited()
+
+
 # [OMA-W005-T010] Test client-side JavaScript multi-tab unhiding on HTML markup
 def test_unhide_tabs_in_html():
     """Protects UC-08 & TEST-08: Verifies static DOM-level unhiding for .tab-pane and [role='tabpanel']."""

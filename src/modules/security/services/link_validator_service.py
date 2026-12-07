@@ -88,7 +88,7 @@ class LinkValidatorService:
     @classmethod
     def _check_loopback_and_ip_ssrf(cls, host: str) -> None:
         """Blocks loopback domain names and disallowed IP literal addresses."""
-        lower_host = host.lower()
+        lower_host = host.rstrip(".").lower()
         if (
             lower_host in ("localhost", "127.0.0.1", "::1")
             or lower_host.endswith(".localhost")
@@ -287,14 +287,65 @@ class LinkValidatorService:
 
     # [OMA-W004-T001] Single HTTP request probe with HEAD/GET fallback
     @classmethod
+    def build_pinned_request_target(
+        cls,
+        canonical_url: str,
+        host: str,
+        resolved_ip: str,
+        scheme: str,
+        port: int,
+    ) -> tuple[str, dict[str, str], dict[str, str]]:
+        """Builds an IP-pinned URL with Host header and TLS SNI hostname extension."""
+        parsed = urllib.parse.urlsplit(canonical_url)
+        host_ip = resolved_ip
+        if ":" in host_ip and not host_ip.startswith("["):
+            host_ip = f"[{host_ip}]"
+        default_port = (port == 443 and scheme == "https") or (
+            port == 80 and scheme == "http"
+        )
+        netloc = host_ip if default_port else f"{host_ip}:{port}"
+        request_url = urllib.parse.urlunsplit(
+            (scheme, netloc, parsed.path or "/", parsed.query, parsed.fragment)
+        )
+        host_header = host if default_port else f"{host}:{port}"
+        return (
+            request_url,
+            {"Host": host_header},
+            {"sni_hostname": host},
+        )
+
+    @classmethod
     async def _fetch_redirect_response(
-        cls, client: httpx.AsyncClient, current_url: str
+        cls,
+        client: httpx.AsyncClient,
+        current_url: str,
+        current_host: str,
+        current_ip: str,
+        current_scheme: str,
+        current_port: int,
     ) -> httpx.Response | None:
-        """Attempts HEAD request followed by GET fallback if method 405 Method Not Allowed."""
+        """Attempts HEAD request followed by GET fallback pinned to the validated IP."""
+        request_url, headers, extensions = cls.build_pinned_request_target(
+            canonical_url=current_url,
+            host=current_host,
+            resolved_ip=current_ip,
+            scheme=current_scheme,
+            port=current_port,
+        )
         try:
-            response = await client.head(current_url)
+            response = await client.head(
+                request_url,
+                headers=headers,
+                extensions=extensions,
+                follow_redirects=False,
+            )
             if response.status_code == 405:
-                response = await client.get(current_url)
+                response = await client.get(
+                    request_url,
+                    headers=headers,
+                    extensions=extensions,
+                    follow_redirects=False,
+                )
             return response
         except httpx.HTTPError:
             return None
@@ -397,7 +448,14 @@ class LinkValidatorService:
     ) -> tuple[str, str, str, str, int, int, list[str]]:
         """Safely traverses HTTP redirect hops with per-hop SSRF validation."""
         while True:
-            response = await cls._fetch_redirect_response(client, current_url)
+            response = await cls._fetch_redirect_response(
+                client=client,
+                current_url=current_url,
+                current_host=current_host,
+                current_ip=current_ip,
+                current_scheme=current_scheme,
+                current_port=current_port,
+            )
             if response is None or cls._handle_redirect_status(response):
                 break
 
@@ -510,6 +568,11 @@ class LinkValidatorService:
         """Returns True if the IP address belongs to private, loopback, or cloud metadata CIDRs."""
         return cls._is_blocked_ip(ip_str)
 
+    @classmethod
+    async def resolve_public_ip(cls, host: str, port: int) -> str:
+        """Resolves host asynchronously and rejects any non-public destination IP."""
+        return await cls._resolve_host(host, port)
+
     # [OMA-W004-T001] Blocked IP detector using safe-web-access
     @classmethod
     def _is_blocked_ip(cls, ip_str: str) -> bool:
@@ -525,7 +588,7 @@ class LinkValidatorService:
     @classmethod
     async def _resolve_host(cls, host: str, port: int) -> str:
         """Asynchronously resolves a hostname to an IP and verifies Anti-SSRF constraints via safe-web-access."""
-        lower_host = host.lower()
+        lower_host = host.rstrip(".").lower()
         if (
             lower_host in ("localhost", "127.0.0.1", "::1")
             or lower_host.endswith(".localhost")
@@ -539,7 +602,7 @@ class LinkValidatorService:
         # Check if host is already an IP address
         try:
             ip_obj = ipaddress.ip_address(host)
-            if not _is_public_address(ip_obj):
+            if cls.is_ip_blocked(str(ip_obj)):
                 raise SSRFAttemptBlockedError(
                     f"Blocked SSRF attempt to non-public destination: {host}",
                     error_code=ERR_SSRF_ATTEMPT_BLOCKED,
@@ -569,7 +632,7 @@ class LinkValidatorService:
         verified_ip: str | None = None
         for item in addr_info:
             ip_str = item[4][0]
-            if cls._is_blocked_ip(ip_str):
+            if cls.is_ip_blocked(ip_str):
                 raise SSRFAttemptBlockedError(
                     f"Blocked SSRF attempt to non-public destination: {ip_str}",
                     error_code=ERR_SSRF_ATTEMPT_BLOCKED,

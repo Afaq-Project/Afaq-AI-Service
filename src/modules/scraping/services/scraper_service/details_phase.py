@@ -20,6 +20,10 @@ from src.modules.scraping.services.document_ingestion_service import (
 from src.modules.scraping.services.language_classifier_service import (
     LanguageClassifierService,
 )
+from src.modules.security.exceptions import (
+    RateLimitedCooldownError,
+    SecurityValidationError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -285,6 +289,7 @@ async def crawl_details_phase(
 
                 # Validate against extraction contract
                 from src.modules.scraping.extraction_contract import (
+                    RAW_OPPORTUNITY_PAYLOAD_VERSION,
                     RawOpportunityPayload,
                 )
 
@@ -304,6 +309,7 @@ async def crawl_details_phase(
 
                 for _k in ("url", "image_url", "alternate_links", "body", "content", "application_url", "application_link", "field_results", "_field_results"):
                     extracted_data.pop(_k, None)
+                extracted_data["schema_version"] = RAW_OPPORTUNITY_PAYLOAD_VERSION
                 RawOpportunityPayload.model_validate(extracted_data)
 
                 lang_res = language_classifier.classify_opportunity(
@@ -326,6 +332,7 @@ async def crawl_details_phase(
                 has_attachment = False
                 app_url = extracted_data.get("application_url_candidate") or extracted_data.get("application_url")
                 validated_app_url = None
+                link_verification_status = "unverified"
                 if app_url:
                     try:
                         from src.modules.security.services.link_validator_service import (
@@ -335,9 +342,26 @@ async def crawl_details_phase(
                         val = await LinkValidatorService.validate_url(
                             app_url, allow_redirects=True
                         )
-                        validated_app_url = val.canonical_url
-                    except Exception:
+                        # Only a validated canonical URL may be published as final_application_url
+                        canonical_url = val.canonical_url
+                        if canonical_url:
+                            validated_app_url = canonical_url
+                            link_verification_status = "valid"
+                        else:
+                            validated_app_url = None
+                            link_verification_status = "invalid"
+                    except RateLimitedCooldownError:
+                        # Rate limiting / cooldown: link could not be verified, not proven invalid
                         validated_app_url = None
+                        link_verification_status = "unverified"
+                    except SecurityValidationError:
+                        # Explicit security / URL validation rejection
+                        validated_app_url = None
+                        link_verification_status = "invalid"
+                    except Exception:
+                        # Unexpected error: link could not be verified, not proven invalid
+                        validated_app_url = None
+                        link_verification_status = "unverified"
                 if app_url and is_downloadable_document(app_url) and document_ingestion:
                     try:
                         doc_res = await document_ingestion.ingest_document(
@@ -368,6 +392,7 @@ async def crawl_details_phase(
                     title_language=lang_res.title_language,
                     body_language=lang_res.body_language,
                     language_confidence=lang_res.overall_confidence,
+                    link_verification_status=link_verification_status,
                     final_application_url=validated_app_url,
                     has_attachment=has_attachment,
                     attachment_s3_key=attachment_s3_key,

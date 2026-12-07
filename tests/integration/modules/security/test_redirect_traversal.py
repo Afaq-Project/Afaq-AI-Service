@@ -31,14 +31,20 @@ async def test_safe_redirect_chain_traversal():
             return dns_records[host]
         return "93.184.216.100"
 
+    seen_requests: list[tuple[str, str | None, str | None]] = []
+
     # MockTransport routing requests along the redirect chain
     def redirect_router(request: httpx.Request) -> httpx.Response:
         url_str = str(request.url)
-        if url_str == "http://short.edu/1":
+        host_header = request.headers.get("Host")
+        sni_hostname = request.extensions.get("sni_hostname")
+        seen_requests.append((url_str, host_header, sni_hostname))
+
+        if url_str == "http://93.184.216.34/1" and host_header == "short.edu":
             return httpx.Response(301, headers={"Location": "https://middle.edu/2"})
-        if url_str == "https://middle.edu/2":
+        if url_str == "https://93.184.216.35/2" and host_header == "middle.edu":
             return httpx.Response(302, headers={"Location": "https://final.edu/target"})
-        if url_str == "https://final.edu/target":
+        if url_str == "https://93.184.216.36/target" and host_header == "final.edu":
             return httpx.Response(
                 200, html="<html><body>Final Scholarship Page</body></html>"
             )
@@ -57,6 +63,12 @@ async def test_safe_redirect_chain_traversal():
                 allow_redirects=True,
                 client=client,
             )
+
+    assert seen_requests == [
+        ("http://93.184.216.34/1", "short.edu", "short.edu"),
+        ("https://93.184.216.35/2", "middle.edu", "middle.edu"),
+        ("https://93.184.216.36/target", "final.edu", "final.edu"),
+    ]
 
     assert isinstance(result, ValidatedUrl)
     assert result.original_url == "http://short.edu/1"
@@ -80,13 +92,28 @@ async def test_relative_redirect_chain():
     """Protects RFC 3986 relative location resolution across multiple redirect hops."""
     start_url = "https://university.edu/admissions"
 
+    seen_requests: list[tuple[str, str | None, str | None]] = []
+
     def relative_router(request: httpx.Request) -> httpx.Response:
         url_str = str(request.url)
-        if url_str == "https://university.edu/admissions":
+        host_header = request.headers.get("Host")
+        sni_hostname = request.extensions.get("sni_hostname")
+        seen_requests.append((url_str, host_header, sni_hostname))
+
+        if (
+            url_str == "https://93.184.216.50/admissions"
+            and host_header == "university.edu"
+        ):
             return httpx.Response(302, headers={"Location": "scholarships/"})
-        if url_str == "https://university.edu/scholarships/":
+        if (
+            url_str == "https://93.184.216.50/scholarships/"
+            and host_header == "university.edu"
+        ):
             return httpx.Response(307, headers={"Location": "undergraduate/2026"})
-        if url_str == "https://university.edu/scholarships/undergraduate/2026":
+        if (
+            url_str == "https://93.184.216.50/scholarships/undergraduate/2026"
+            and host_header == "university.edu"
+        ):
             return httpx.Response(200)
         return httpx.Response(404)
 
@@ -101,6 +128,16 @@ async def test_relative_redirect_chain():
             result = await LinkValidatorService.validate_url(
                 start_url, allow_redirects=True, client=client
             )
+
+    assert seen_requests == [
+        ("https://93.184.216.50/admissions", "university.edu", "university.edu"),
+        ("https://93.184.216.50/scholarships/", "university.edu", "university.edu"),
+        (
+            "https://93.184.216.50/scholarships/undergraduate/2026",
+            "university.edu",
+            "university.edu",
+        ),
+    ]
 
     assert (
         result.canonical_url == "https://university.edu/scholarships/undergraduate/2026"
@@ -118,7 +155,16 @@ async def test_exact_five_hops_allowed():
     """Protects threshold boundary: exactly 5 hops must succeed without raising MaxRedirectsExceededError."""
     start_url = "https://chain.edu/step0"
 
+    seen_requests: list[tuple[str, str | None, str | None]] = []
+
     def five_hops_router(request: httpx.Request) -> httpx.Response:
+        seen_requests.append(
+            (
+                str(request.url),
+                request.headers.get("Host"),
+                request.extensions.get("sni_hostname"),
+            )
+        )
         path = request.url.path
         if path == "/step0":
             return httpx.Response(302, headers={"Location": "/step1"})
@@ -146,6 +192,10 @@ async def test_exact_five_hops_allowed():
                 start_url, allow_redirects=True, client=client
             )
 
+    assert seen_requests == [
+        (f"https://93.184.216.50/step{i}", "chain.edu", "chain.edu") for i in range(6)
+    ]
+
     assert result.redirect_hops == 5
     assert len(result.redirect_chain) == 5
     assert result.canonical_url == "https://chain.edu/step5"
@@ -157,10 +207,19 @@ async def test_http_to_https_upgrade_redirect():
     """Protects scheme transition: traverses port 80 to port 443 with updated netloc and is_https flag."""
     start_url = "http://portal.edu:80/home"
 
+    seen_requests: list[tuple[str, str | None, str | None]] = []
+
     def upgrade_router(request: httpx.Request) -> httpx.Response:
-        if str(request.url) == "http://portal.edu/home":
+        url_str = str(request.url)
+        host_header = request.headers.get("Host")
+        sni_hostname = request.extensions.get("sni_hostname")
+        seen_requests.append((url_str, host_header, sni_hostname))
+
+        if url_str == "http://93.184.216.70/home" and host_header == "portal.edu":
             return httpx.Response(301, headers={"Location": "https://portal.edu/home"})
-        return httpx.Response(200)
+        if url_str == "https://93.184.216.70/home" and host_header == "portal.edu":
+            return httpx.Response(200)
+        return httpx.Response(404)
 
     transport = httpx.MockTransport(upgrade_router)
 
@@ -173,6 +232,11 @@ async def test_http_to_https_upgrade_redirect():
             result = await LinkValidatorService.validate_url(
                 start_url, allow_redirects=True, client=client
             )
+
+    assert seen_requests == [
+        ("http://93.184.216.70/home", "portal.edu", "portal.edu"),
+        ("https://93.184.216.70/home", "portal.edu", "portal.edu"),
+    ]
 
     assert result.canonical_url == "https://portal.edu/home"
     assert result.scheme == "https"
