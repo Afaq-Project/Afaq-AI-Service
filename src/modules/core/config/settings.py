@@ -53,6 +53,21 @@ class Settings(BaseSettings):
     filebase_access_key: str = ""
     filebase_secret_key: str = ""
 
+    # Data Cleaning Pipeline settings (Feature 3)
+    cleaning_enabled: bool = False
+    cleaning_reconciliation_enabled: bool = False
+    cleaning_reconciliation_interval_sec: int = 1800
+    cleaning_reconciliation_grace_period_sec: int = 120
+    cleaning_reconciliation_max_ops_per_sweep: int = 20
+    cleaning_lease_seconds: int = 300
+    cleaning_heartbeat_interval_sec: int = 60
+    cleaning_circuit_breaker_threshold: int = 3
+    cleaning_circuit_breaker_recovery_sec: int = 30
+    cleaning_max_payload_bytes: int = 5_242_880
+    cleaning_max_json_depth: int = 10
+    cleaning_default_worker_concurrency: int = 4
+    cleaning_worker_concurrency_setting_key: str = "cleaning_worker_concurrency"
+
     @property
     def s3_endpoint(self) -> str:
         """Returns the configured S3 endpoint URL (Filebase or AWS)."""

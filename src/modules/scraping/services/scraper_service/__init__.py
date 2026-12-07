@@ -4,6 +4,7 @@ import asyncio
 import logging
 from typing import Any
 
+from src.modules.cleaning.models import CleaningTriggerProtocol
 from src.modules.core.config.settings import Settings, get_settings
 from src.modules.core.database.repositories.scraping_repository import (
     ScrapingRepository,
@@ -18,10 +19,10 @@ from src.modules.scraping.services.language_classifier_service import (
     LanguageClassifierService,
 )
 from src.modules.scraping.services.pagination_service import PaginationService
+from src.modules.scraping.services.prioritization_service import PrioritizationService
 from src.modules.scraping.services.template_engine_service import (
     TemplateEngineService,
 )
-from src.modules.scraping.services.prioritization_service import PrioritizationService
 
 from .catalog_phase import crawl_catalog_phase, extract_cards_from_html
 from .coordinator import DEFAULT_MAX_OPERATION_TIMEOUT_SEC, ScraperCoordinator
@@ -60,6 +61,7 @@ class ScraperService:
         template_engine: TemplateEngineService | None = None,
         llm_client: Any = None,
         settings: Settings | None = None,
+        cleaning_trigger: CleaningTriggerProtocol | None = None,
     ) -> None:
         if repository is None:
             try:
@@ -82,6 +84,7 @@ class ScraperService:
         self._template_engine = template_engine or TemplateEngineService(
             repository=self._repository, settings=self._settings, llm_client=llm_client
         )
+        self._cleaning_trigger = cleaning_trigger
 
         self._coordinator = ScraperCoordinator(
             repository=self._repository,
@@ -93,6 +96,7 @@ class ScraperService:
             document_ingestion=self._document_ingestion,
             template_engine=self._template_engine,
             settings=self._settings,
+            cleaning_trigger=self._cleaning_trigger,
         )
 
     def is_operation_cancelled(self, operation_id: str) -> bool:

@@ -1,0 +1,113 @@
+# Internal Application Contracts — Feature 3: Data Cleaning Pipeline
+# Note: Per HLD §4, no new public REST HTTP endpoints are introduced in Feature 3.
+# These are in-process application contracts between Scraping, Cleaning, Reconciliation Cron, and Downstream Consumers.
+
+contract_suite: afaq-ai-service.cleaning.internal
+version: "1.1.0"
+transport: in_process_async_protocol
+
+contracts:
+  InternalCleaningInvocation:
+    producer:
+      - "src/modules/scraping/services/scraper_service.py"
+      - "src/modules/cleaning/services/reconciliation_scheduler_service.py"
+    consumer: "src/modules/cleaning/services/cleaning_orchestrator_service.py"
+    protocol: "CleaningTriggerProtocol.trigger_operation_cleaning"
+    trigger_condition: "Invoked strictly AFTER a ScrapeOperation with status completed or partial is committed to PostgreSQL, or by ReconciliationSchedulerService for missed/stalled batches."
+    idempotency: "Safe to invoke multiple times for the same operation_id; per-operation PostgreSQL advisory lock + atomic claim + UNIQUE(raw_grant_detail_id) prevent overlap and duplicates."
+    payload:
+      type: object
+      required:
+        - operation_id
+        - triggered_at
+        - trigger_source
+      properties:
+        operation_id:
+          type: string
+          format: uuid
+          description: "ScrapeOperation ID defining the complete logical cleaning batch."
+        triggered_at:
+          type: string
+          format: date-time
+        trigger_source:
+          type: string
+          enum:
+            - SCRAPE_COMPLETION_HOOK
+            - RECONCILIATION_SCAN
+
+  ReconciliationSweepContract:
+    owner: "src/modules/cleaning/services/reconciliation_scheduler_service.py"
+    schedule:
+      cadence_seconds: 1800
+      cron_expression: "*/30 * * * *"
+      grace_period_seconds: 120
+      max_operations_per_sweep: 20
+    eligible_scrape_operation_statuses: [completed, partial]
+    anti_overlap_guarantees:
+      - "Checks CircuitBreakerService.ensure_ready() before querying PostgreSQL."
+      - "Acquires singleton pg_try_advisory_lock(RECONCILIATION_SWEEP_LOCK_KEY) across replicas."
+      - "SQL query strictly excludes any operation inside grace_period_seconds."
+      - "SQL query strictly excludes any operation where ANY raw record has processing_status = 'PROCESSING' AND lease_expires_at > NOW()."
+      - "Orchestrator acquires per-operation pg_try_advisory_lock(operation_id) before claiming records."
+    output_report:
+      type: object
+      required:
+        - sweep_status
+        - scanned_at
+        - dispatched_operation_ids
+        - skipped_active_operation_ids
+      properties:
+        sweep_status:
+          type: string
+          enum:
+            - COMPLETED
+            - SKIPPED_DB_UNAVAILABLE
+            - SKIPPED_SWEEP_LOCKED
+        scanned_at:
+          type: string
+          format: date-time
+        dispatched_operation_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        skipped_active_operation_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+
+  OperationCleaningCompletedEvent:
+    producer: "src/modules/cleaning/services/cleaning_orchestrator_service.py"
+    consumer: "Downstream Publication / Matching Consumers (post-commit)"
+    protocol: "OperationCompletionNotifierProtocol.notify_operation_completed"
+    emission_condition: "Emitted ONLY when every RawGrantDetail for operation_id has a committed terminal row in cleaning_results (total_raw_records == complete_count + incomplete_count + failure_count)."
+    delivery_semantics: "At-least-once post-commit delivery with independent retry; never holds DB transaction or lease lock. Consumers must deduplicate by operation_id."
+    payload:
+      type: object
+      required:
+        - operation_id
+        - total_raw_records
+        - complete_count
+        - incomplete_count
+        - failure_count
+        - completed_at
+      properties:
+        operation_id:
+          type: string
+          format: uuid
+        total_raw_records:
+          type: integer
+          minimum: 0
+        complete_count:
+          type: integer
+          minimum: 0
+        incomplete_count:
+          type: integer
+          minimum: 0
+        failure_count:
+          type: integer
+          minimum: 0
+        completed_at:
+          type: string
+          format: date-time

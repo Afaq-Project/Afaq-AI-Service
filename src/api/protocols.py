@@ -6,7 +6,17 @@ from typing import Annotated, Any, Protocol, runtime_checkable
 from fastapi import Depends
 
 from src.api.dependencies import get_webhook_client
+from src.modules.cleaning.services import (
+    CircuitBreakerService,
+    CleaningOrchestratorService,
+    ContentNormalizerService,
+    PayloadClassifierService,
+    QualityGateService,
+    ReconciliationSchedulerService,
+    ReferenceMatcherService,
+)
 from src.modules.core.config.settings import Settings, get_settings
+from src.modules.core.database.cleaning_provider import get_cleaning_repository
 from src.modules.infrastructure.webhook.webhook_client import WebhookClient
 from src.modules.scraping.services.crawler_service import CrawlerService
 from src.modules.scraping.services.discovery_service import DiscoveryService
@@ -193,13 +203,24 @@ def get_scraper_service(
             _llm_client = get_structured_client()
         except Exception:
             _llm_client = None
+        effective_settings = get_settings()
+        cleaning_trigger = (
+            get_cleaning_orchestrator_service(settings=effective_settings)
+            if effective_settings.cleaning_enabled
+            else None
+        )
         _singleton_scraper_service = ScraperService(
             webhook_client=client,
             llm_client=_llm_client,
+            cleaning_trigger=cleaning_trigger,
+            settings=effective_settings,
         )
-    elif not getattr(_singleton_scraper_service._repository._db, "is_connected", lambda: False)():
+    elif not getattr(
+        _singleton_scraper_service._repository._db, "is_connected", lambda: False
+    )():
         try:
             from src.modules.core.database.prisma_client import get_client
+
             client_db = get_client()
             if client_db.is_connected():
                 _singleton_scraper_service._repository._db = client_db
@@ -267,6 +288,60 @@ def get_template_engine_service(
     return TemplateEngineService(repository=_repo, settings=settings, llm_client=_llm)
 
 
+_cleaning_circuit_breaker: CircuitBreakerService | None = None
+
+
+def get_cleaning_circuit_breaker(
+    settings: Settings | None = None,
+) -> CircuitBreakerService:
+    """Return shared CircuitBreakerService singleton for cleaning and reconciliation."""
+    global _cleaning_circuit_breaker
+    if _cleaning_circuit_breaker is None:
+        effective_settings = settings or get_settings()
+        _cleaning_circuit_breaker = CircuitBreakerService(
+            failure_threshold=effective_settings.cleaning_circuit_breaker_threshold,
+            recovery_timeout_seconds=(
+                effective_settings.cleaning_circuit_breaker_recovery_sec
+            ),
+        )
+    return _cleaning_circuit_breaker
+
+
+def get_cleaning_orchestrator_service(
+    settings: Annotated[Settings | None, Depends(get_settings)] = None,
+) -> CleaningOrchestratorService:
+    """Dependency providing CleaningOrchestratorService instance."""
+    effective_settings = settings or get_settings()
+    return CleaningOrchestratorService(
+        repo=get_cleaning_repository(),
+        breaker=get_cleaning_circuit_breaker(effective_settings),
+        classifier=PayloadClassifierService(
+            max_payload_bytes=effective_settings.cleaning_max_payload_bytes,
+            max_json_depth=effective_settings.cleaning_max_json_depth,
+        ),
+        normalizer=ContentNormalizerService(),
+        matcher=ReferenceMatcherService(),
+        quality_gate=QualityGateService(),
+        settings=effective_settings,
+    )
+
+
+def get_reconciliation_scheduler_service(
+    settings: Annotated[Settings | None, Depends(get_settings)] = None,
+) -> ReconciliationSchedulerService:
+    """Dependency providing ReconciliationSchedulerService instance."""
+    effective_settings = settings or get_settings()
+    orchestrator = get_cleaning_orchestrator_service(settings=effective_settings)
+    return ReconciliationSchedulerService(
+        repo=get_cleaning_repository(),
+        breaker=get_cleaning_circuit_breaker(effective_settings),
+        orchestrator=orchestrator,
+        interval_seconds=effective_settings.cleaning_reconciliation_interval_sec,
+        grace_period_seconds=effective_settings.cleaning_reconciliation_grace_period_sec,
+        max_operations_per_sweep=effective_settings.cleaning_reconciliation_max_ops_per_sweep,
+    )
+
+
 __all__ = [
     # Protocols
     "CrawlerServiceProtocol",
@@ -278,12 +353,14 @@ __all__ = [
     "ScraperServiceProtocol",
     "TemplateEngineServiceProtocol",
     # Dependency Providers & Factories
+    "get_cleaning_orchestrator_service",
     "get_crawler_service",
     "get_discovery_service",
     "get_document_ingestion_service",
     "get_language_classifier_service",
     "get_pagination_service",
     "get_prioritization_service",
+    "get_reconciliation_scheduler_service",
     "get_scraper_service",
     "get_scraping_repository",
     "get_singleton_scraper_service",

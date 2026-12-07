@@ -1,0 +1,244 @@
+// =============================================================================
+// PR Schema Delta for Central Database Repository (ADR 0003)
+// Feature 3: Data Cleaning & Normalization Pipeline
+//
+// GOVERNANCE NOTICE:
+// - This file is a PR specification artifact for <central-db-repo>/prisma/schema.prisma.
+// - Do NOT run `prisma migrate` or store canonical migrations inside Afaq-AI-Service.
+// - Bind UUID foreign keys to canonical models from:
+//     * prisma/schema.prisma: RawGrantDetail (raw_grant_details), Source (sources),
+//       ScrapeOperation (scrape_operations), MatchScore (match_scores)
+//     * docs/schema.prisma: LanguagesMaster (languages_master), Institutions (institutions),
+//       Countries (countries), Cities (cities), EducationLevel (education_levels),
+//       Majors (majors), SpecialStatuses (special_statuses),
+//       SystemSettings (system_settings), ChangeLog (change_log)
+// - Reuse existing `system_settings` (key = "cleaning_worker_concurrency", default 4,
+//   range 1..32, read at startup) and `change_log` (human-review audit). Do NOT create duplicates.
+// - Existing model integration changes required in <central-db-repo>/prisma/schema.prisma:
+//     1. ScrapeOperation: add `@@index([status, completed_at], map: "idx_so_completed_reconciliation")`
+//        (backed by SQL partial index `WHERE status IN ('completed', 'partial')` — lowercase!).
+//     2. RawGrantDetail: already declares `@@index([operation_id])` in prisma/schema.prisma;
+//        add reverse relations `opportunityCleaningState OpportunityCleaningState?`,
+//        `opportunity Opportunity?`, `cleaningResult CleaningResult?`.
+//     3. Source: point `opportunities Opportunity[]` to Opportunity (replacing/bridging CleanedOpportunity).
+//     4. MatchScore: update `opportunity_id` relation from CleanedOpportunity to Opportunity (opportunities.id).
+//        (Also review `SavedOpportunities.opportunity_id` in docs/schema.prisma during central integration.)
+//     5. Add reverse relations on LanguagesMaster, Institutions, Countries, Cities,
+//        EducationLevel, Majors, and SpecialStatuses as noted on each model below.
+// =============================================================================
+
+enum CleaningProcessingStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+
+  @@map("cleaning_processing_status")
+}
+
+enum InputClassification {
+  COMPLETE
+  INCOMPLETE
+  INVALID
+
+  @@map("input_classification")
+}
+
+enum OpportunityCleaningStatus {
+  COMPLETE
+  INCOMPLETE
+
+  @@map("opportunity_cleaning_status")
+}
+
+enum CleaningResultOutcome {
+  COMPLETE
+  INCOMPLETE
+  FAILURE
+
+  @@map("cleaning_result_outcome")
+}
+
+enum OpportunityPublicationStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+
+  @@map("opportunity_publication_status")
+}
+
+model OpportunityCleaningState {
+  id                        String                   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  rawGrantDetailId          String                   @unique @map("raw_grant_detail_id") @db.Uuid
+  processingStatus          CleaningProcessingStatus @default(PENDING) @map("processing_status")
+  inputClassification       InputClassification?     @map("input_classification")
+  missingFields             String[]                 @default([]) @map("missing_fields")
+  classificationDiagnostics Json?                    @map("classification_diagnostics") @db.JsonB
+  retryCount                Int                      @default(0) @map("retry_count")
+  maxRetries                Int                      @default(3) @map("max_retries")
+  claimToken                String?                  @map("claim_token") @db.Uuid
+  fencingVersion            BigInt                   @default(0) @map("fencing_version")
+  leaseOwner                String?                  @map("lease_owner") @db.VarChar(128)
+  leaseExpiresAt            DateTime?                @map("lease_expires_at") @db.Timestamptz(6)
+  heartbeatAt               DateTime?                @map("heartbeat_at") @db.Timestamptz(6)
+  lastErrorCode             String?                  @map("last_error_code") @db.VarChar(64)
+  lastErrorMessage          String?                  @map("last_error_message") @db.VarChar(512)
+  assessedAt                DateTime?                @map("assessed_at") @db.Timestamptz(6)
+  startedAt                 DateTime?                @map("started_at") @db.Timestamptz(6)
+  completedAt               DateTime?                @map("completed_at") @db.Timestamptz(6)
+  createdAt                 DateTime                 @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                 DateTime                 @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  // Canonical relation (enable in <central-db-repo>/prisma/schema.prisma):
+  // rawGrantDetail RawGrantDetail @relation(fields: [rawGrantDetailId], references: [id], onDelete: Restrict)
+
+  // SQL migration defines this as partial index: WHERE processing_status IN ('PENDING', 'PROCESSING')
+  @@index([processingStatus, leaseExpiresAt], map: "idx_ocs_claim_eligible")
+  @@index([inputClassification], map: "idx_ocs_classification")
+  @@map("opportunity_cleaning_states")
+}
+
+model Opportunity {
+  id                    String                       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  rawGrantDetailId      String                       @unique @map("raw_grant_detail_id") @db.Uuid
+  sourceId              String                       @map("source_id") @db.Uuid
+  opportunityGroupId    String?                      @map("opportunity_group_id") @db.Uuid
+  languageId            String?                      @map("language_id") @db.Uuid
+  providerInstitutionId String?                      @map("provider_institution_id") @db.Uuid
+  opportunityTypeId     String?                      @map("opportunity_type_id") @db.Uuid
+  title                 String?                      @db.Text
+  description           String?                      @db.Text
+  eligibilityText       String?                      @map("eligibility_text") @db.Text
+  applicationUrl        String?                      @map("application_url") @db.Text
+  sourceUrl             String                       @map("source_url") @db.Text
+  fundingAmount         Decimal?                     @map("funding_amount") @db.Decimal(18, 2)
+  fundingCurrencyCode   String?                      @map("funding_currency_code") @db.Char(3)
+  fundingDescription    String?                      @map("funding_description") @db.Text
+  deadline              DateTime?                    @db.Timestamptz(6)
+  isRemote              Boolean?                     @map("is_remote")
+  cleaningStatus        OpportunityCleaningStatus    @map("cleaning_status")
+  publicationStatus     OpportunityPublicationStatus @default(DRAFT) @map("publication_status")
+  isHumanReviewed       Boolean                      @default(false) @map("is_human_reviewed")
+  reviewedBy            String?                      @map("reviewed_by") @db.Uuid
+  reviewedAt            DateTime?                    @map("reviewed_at") @db.Timestamptz(6)
+  contentHash           String?                      @map("content_hash") @db.VarChar(64)
+  createdAt             DateTime                     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime                     @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  // Canonical relations (enable in <central-db-repo>/prisma/schema.prisma):
+  // rawGrantDetail      RawGrantDetail   @relation(fields: [rawGrantDetailId], references: [id], onDelete: Restrict)
+  // source              Source           @relation(fields: [sourceId], references: [id], onDelete: Restrict)
+  // language            LanguagesMaster? @relation(fields: [languageId], references: [id], onDelete: Restrict)
+  // providerInstitution Institutions?    @relation(fields: [providerInstitutionId], references: [id], onDelete: Restrict)
+  // matchScores         MatchScore[]
+  opportunityType     OpportunityType? @relation(fields: [opportunityTypeId], references: [id], onDelete: Restrict)
+
+  cleaningResult  CleaningResult?
+  countries       OpportunityCountry[]
+  cities          OpportunityCity[]
+  educationLevels OpportunityEducationLevel[]
+  majors          OpportunityMajor[]
+  specialStatuses OpportunitySpecialStatus[]
+
+  @@index([sourceId, publicationStatus], map: "idx_opp_source_pub")
+  // SQL migration defines partial index: WHERE opportunity_group_id IS NOT NULL
+  @@index([opportunityGroupId], map: "idx_opp_group_id")
+  // SQL migration defines partial index: WHERE content_hash IS NOT NULL
+  @@index([contentHash], map: "idx_opp_content_hash")
+  @@map("opportunities") // Canonical opportunity table name; match_scores integration must reference this table.
+}
+
+model CleaningResult {
+  id                     String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  rawGrantDetailId       String                @unique @map("raw_grant_detail_id") @db.Uuid
+  completedOpportunityId String?               @unique @map("completed_opportunity_id") @db.Uuid
+  outcome                CleaningResultOutcome
+  inputContractVersion   String?               @map("input_contract_version") @db.VarChar(50)
+  failureStage           String?               @map("failure_stage") @db.VarChar(32)
+  failureCode            String?               @map("failure_code") @db.VarChar(64)
+  errorReasons           Json?                 @map("error_reasons") @db.JsonB
+  diagnostics            Json?                 @db.JsonB
+  completedAt            DateTime              @map("completed_at") @db.Timestamptz(6)
+  createdAt              DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  // Canonical relation (enable in <central-db-repo>/prisma/schema.prisma):
+  // rawGrantDetail       RawGrantDetail @relation(fields: [rawGrantDetailId], references: [id], onDelete: Restrict)
+  completedOpportunity Opportunity? @relation(fields: [completedOpportunityId], references: [id], onDelete: Restrict)
+
+  @@index([outcome, rawGrantDetailId], map: "idx_cr_outcome_raw")
+  @@map("cleaning_results")
+}
+
+// Confirmed absent from docs/schema.prisma and prisma/schema.prisma; introduced by Feature 3.
+model OpportunityType {
+  id       String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  code     String  @unique @db.VarChar(50)
+  nameEn   String  @map("name_en") @db.VarChar(100)
+  nameAr   String  @map("name_ar") @db.VarChar(100)
+  isActive Boolean @default(true) @map("is_active")
+
+  opportunities Opportunity[]
+
+  @@map("opportunity_types")
+}
+
+model OpportunityCountry {
+  opportunityId String @map("opportunity_id") @db.Uuid
+  countryId     String @map("country_id") @db.Uuid
+
+  opportunity Opportunity @relation(fields: [opportunityId], references: [id], onDelete: Cascade)
+  // Canonical relation (enable in <central-db-repo>/prisma/schema.prisma):
+  // country     Countries   @relation(fields: [countryId], references: [id], onDelete: Restrict)
+
+  @@id([opportunityId, countryId])
+  @@map("opportunity_countries")
+}
+
+model OpportunityCity {
+  opportunityId String @map("opportunity_id") @db.Uuid
+  cityId        String @map("city_id") @db.Uuid
+
+  opportunity Opportunity @relation(fields: [opportunityId], references: [id], onDelete: Cascade)
+  // Canonical relation (enable in <central-db-repo>/prisma/schema.prisma):
+  // city        Cities      @relation(fields: [cityId], references: [id], onDelete: Restrict)
+
+  @@id([opportunityId, cityId])
+  @@map("opportunity_cities")
+}
+
+model OpportunityEducationLevel {
+  opportunityId    String @map("opportunity_id") @db.Uuid
+  educationLevelId String @map("education_level_id") @db.Uuid
+
+  opportunity    Opportunity    @relation(fields: [opportunityId], references: [id], onDelete: Cascade)
+  // Canonical relation (enable in <central-db-repo>/prisma/schema.prisma; model is singular `EducationLevel` in docs/schema.prisma):
+  // educationLevel EducationLevel @relation(fields: [educationLevelId], references: [id], onDelete: Restrict)
+
+  @@id([opportunityId, educationLevelId])
+  @@map("opportunity_education_levels")
+}
+
+model OpportunityMajor {
+  opportunityId String @map("opportunity_id") @db.Uuid
+  majorId       String @map("major_id") @db.Uuid
+
+  opportunity Opportunity @relation(fields: [opportunityId], references: [id], onDelete: Cascade)
+  // Canonical relation (enable in <central-db-repo>/prisma/schema.prisma):
+  // major       Majors      @relation(fields: [majorId], references: [id], onDelete: Restrict)
+
+  @@id([opportunityId, majorId])
+  @@map("opportunity_majors")
+}
+
+// Special statuses reference the existing `special_statuses` (SpecialStatuses) table in docs/schema.prisma.
+model OpportunitySpecialStatus {
+  opportunityId   String @map("opportunity_id") @db.Uuid
+  specialStatusId String @map("special_status_id") @db.Uuid
+
+  opportunity   Opportunity     @relation(fields: [opportunityId], references: [id], onDelete: Cascade)
+  // Canonical relation (enable in <central-db-repo>/prisma/schema.prisma):
+  // specialStatus SpecialStatuses @relation(fields: [specialStatusId], references: [id], onDelete: Restrict)
+
+  @@id([opportunityId, specialStatusId])
+  @@map("opportunity_special_statuses")
+}

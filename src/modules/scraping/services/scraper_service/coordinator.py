@@ -4,9 +4,11 @@ import asyncio
 import logging
 from datetime import UTC, datetime
 from typing import Any
+from uuid import UUID
 
 from prisma.errors import UniqueViolationError
 
+from src.modules.cleaning.models import CleaningTriggerProtocol, TriggerSource
 from src.modules.core.config.settings import Settings, get_settings
 from src.modules.core.database.repositories.scraping_repository import (
     ScrapingRepository,
@@ -35,10 +37,10 @@ from src.modules.scraping.services.language_classifier_service import (
     LanguageClassifierService,
 )
 from src.modules.scraping.services.pagination_service import PaginationService
+from src.modules.scraping.services.prioritization_service import PrioritizationService
 from src.modules.scraping.services.template_engine_service import (
     TemplateEngineService,
 )
-from src.modules.scraping.services.prioritization_service import PrioritizationService
 
 from .catalog_phase import crawl_catalog_phase
 from .details_phase import crawl_details_phase
@@ -48,6 +50,18 @@ from .token_manager import TokenManager
 logger = logging.getLogger(__name__)
 
 DEFAULT_MAX_OPERATION_TIMEOUT_SEC: int = 1200
+
+_ACTIVE_POST_SCRAPE_CLEANING_TASKS: set[asyncio.Task[None]] = set()
+
+
+async def drain_post_scrape_cleaning_tasks() -> None:
+    """Await or cancel any in-flight post-scrape cleaning background tasks."""
+    pending = [t for t in list(_ACTIVE_POST_SCRAPE_CLEANING_TASKS) if not t.done()]
+    if not pending:
+        return
+    for task in pending:
+        task.cancel()
+    await asyncio.gather(*pending, return_exceptions=True)
 
 
 class ScraperCoordinator:
@@ -65,6 +79,7 @@ class ScraperCoordinator:
         template_engine: TemplateEngineService | None = None,
         llm_client: Any = None,
         settings: Settings | None = None,
+        cleaning_trigger: CleaningTriggerProtocol | None = None,
     ) -> None:
         self._repository = repository
         self._settings = settings or get_settings()
@@ -77,6 +92,8 @@ class ScraperCoordinator:
         self._template_engine = template_engine or TemplateEngineService(
             repository=repository, settings=self._settings, llm_client=llm_client
         )
+        self._cleaning_trigger = cleaning_trigger
+        self._background_tasks: set[asyncio.Task[Any]] = set()
 
     def _filter_eligible_sources(
         self, candidate_sources: list[Any], cutoff: datetime
@@ -439,6 +456,7 @@ class ScraperCoordinator:
         )
 
         TokenManager.clear_operation_token(operation_id)
+        self._schedule_post_scrape_cleaning(operation_id, final_status)
         await self._dispatch_webhook(
             operation_id=operation_id,
             status=final_status,
@@ -504,6 +522,49 @@ class ScraperCoordinator:
             status="aborted",
             message="Source crawl halted successfully. Lock released.",
         )
+
+    def _schedule_post_scrape_cleaning(
+        self,
+        operation_id: str,
+        final_status: str,
+    ) -> None:
+        if not self._settings.cleaning_enabled or self._cleaning_trigger is None:
+            return
+        if final_status not in {
+            OperationStatus.COMPLETED.value,
+            OperationStatus.PARTIAL.value,
+        }:
+            return
+        try:
+            op_uuid = UUID(str(operation_id))
+            task = asyncio.create_task(self._run_cleaning_trigger(op_uuid))
+            self._background_tasks.add(task)
+            _ACTIVE_POST_SCRAPE_CLEANING_TASKS.add(task)
+            task.add_done_callback(self._background_tasks.discard)
+            task.add_done_callback(_ACTIVE_POST_SCRAPE_CLEANING_TASKS.discard)
+        except Exception as err:
+            logger.warning(
+                "Failed to schedule post-scrape cleaning operation_id=%s: %s",
+                operation_id,
+                err,
+            )
+
+    async def _run_cleaning_trigger(self, operation_id: UUID) -> None:
+        if self._cleaning_trigger is None:
+            return
+        try:
+            await self._cleaning_trigger.trigger_operation_cleaning(
+                operation_id,
+                TriggerSource.SCRAPE_COMPLETION_HOOK,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as err:
+            logger.warning(
+                "Post-scrape cleaning trigger failed operation_id=%s: %s",
+                operation_id,
+                err,
+            )
 
     async def _dispatch_webhook(
         self,
