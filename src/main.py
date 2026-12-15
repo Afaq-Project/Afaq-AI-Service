@@ -4,7 +4,11 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from src.api.errors import register_global_error_handlers
-from src.api.protocols import get_reconciliation_scheduler_service
+from src.api.protocols import (
+    close_singleton_scraper_service,
+    get_language_classifier_service,
+    get_reconciliation_scheduler_service,
+)
 
 # [OMA-W001-T005] Route registration
 # [OMA-W006-T001] Include scrape router
@@ -29,6 +33,13 @@ async def lifespan(app: FastAPI):
     """يفتح اتصال قاعدة البيانات عند الإقلاع ويغلقه عند الإيقاف."""
     runtime_settings = get_settings()
     await connect()
+    try:
+        classifier = await get_language_classifier_service()
+        classifier.warm_up()
+    except Exception:
+        logger.warning(
+            "LanguageClassifier warm-up failed during startup", exc_info=True
+        )
     cleaning_repo = None
     scheduler: ReconciliationSchedulerService | None = None
     if (
@@ -47,6 +58,7 @@ async def lifespan(app: FastAPI):
         if scheduler is not None:
             await scheduler.stop()
         await drain_post_scrape_cleaning_tasks()
+        await close_singleton_scraper_service()
         if cleaning_repo is not None:
             await cleaning_repo.close()
         await close_llm_clients()

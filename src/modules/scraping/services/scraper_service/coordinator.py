@@ -41,6 +41,9 @@ from src.modules.scraping.services.prioritization_service import PrioritizationS
 from src.modules.scraping.services.template_engine_service import (
     TemplateEngineService,
 )
+from src.modules.security.exceptions import (
+    RateLimitedCooldownError as SecurityRateLimitedCooldownError,
+)
 
 from .catalog_phase import crawl_catalog_phase
 from .details_phase import crawl_details_phase
@@ -348,89 +351,165 @@ class ScraperCoordinator:
         operation_cancelled = False
 
         operation_token = TokenManager.get_operation_token(operation_id)
+        max_concurrent_sources = max(
+            1, int(getattr(self._settings, "crawler_max_concurrent_sources", 4) or 4)
+        )
+        semaphore = asyncio.Semaphore(max_concurrent_sources)
+        state_lock = asyncio.Lock()
+        counts_update_lock = asyncio.Lock()
+        last_reported_counts: tuple[int, int] | None = None
 
-        for source_id in source_ids:
+        async def _process_source(source_id: str) -> None:
+            nonlocal total_listings, total_details, operation_cancelled, last_reported_counts
+
             if operation_token and operation_token.is_set():
+                async with state_lock:
+                    operation_cancelled = True
+                return
+
+            async with semaphore:
+                if operation_token and operation_token.is_set():
+                    async with state_lock:
+                        operation_cancelled = True
+                    return
+
+                acquired = await LockManager.acquire_lock(self._repository, source_id)
+                if not acquired:
+                    async with state_lock:
+                        error_summary[source_id] = {
+                            "error_code": "ERR_SOURCE_LOCKED",
+                            "error_message": "Source locked by concurrent process",
+                        }
+                        sources_failed.append(source_id)
+                    return
+
+                # [OMA-W008-T002] Wrap try/finally immediately after acquire_lock; release lock in finally:
+                source_token = TokenManager.create_source_token(source_id)
+                try:
+                    source_obj = await self._repository.get_source(source_id)
+                    config_obj = await self._repository.get_source_config(source_id)
+
+                    if not source_obj:
+                        return
+
+                    # [OMA-W007-T003] Updated call site with source=source_obj
+                    listings, details = await self._crawl_source_two_phases(
+                        operation_id=operation_id,
+                        source=source_obj,
+                        config_obj=config_obj,
+                        operation_token=operation_token,
+                        source_token=source_token,
+                    )
+                    await self._repository.record_source_success(source_id)
+                    async with state_lock:
+                        total_listings += listings
+                        total_details += details
+                        sources_succeeded.append(source_id)
+                except (
+                    RateLimitedCooldownError,
+                    SecurityRateLimitedCooldownError,
+                ) as rle:
+                    cool_down = getattr(rle, "cool_down_seconds", None) or getattr(
+                        rle, "retry_after", None
+                    )
+                    err_code = getattr(rle, "code", None) or getattr(
+                        rle, "error_code", "ERR_RATE_LIMITED_COOLDOWN"
+                    )
+                    await self._repository.record_source_failure(
+                        source_id, cool_down_seconds=cool_down
+                    )
+                    async with state_lock:
+                        sources_failed.append(source_id)
+                        error_summary[source_id] = {
+                            "error_code": err_code,
+                            "error_message": str(rle),
+                        }
+                # [OMA-W007-T002] Selective source cancellation; operation abort is re-raised after batch cleanup (Sonar S7497)
+                except asyncio.CancelledError:  # NOSONAR
+                    if source_token.is_set() and not (
+                        operation_token and operation_token.is_set()
+                    ):
+                        logger.info("Source %s crawl aborted selectively", source_id)
+                        async with state_lock:
+                            sources_aborted.append(source_id)
+                            error_summary[source_id] = {
+                                "error_code": "ABORTED",
+                                "error_message": "Halted by user",
+                            }
+                    else:
+                        logger.info("Operation %s cancelled during batch", operation_id)
+                        async with state_lock:
+                            error_summary[source_id] = {
+                                "error_code": "ABORTED",
+                                "error_message": "Operation cancelled",
+                            }
+                            sources_aborted.append(source_id)
+                            operation_cancelled = True
+                except Exception as exc:
+                    logger.exception("Error crawling source %s: %s", source_id, exc)
+                    await self._repository.record_source_failure(source_id)
+                    err_code = getattr(exc, "code", "ERR_EXTRACTION_FAILED")
+                    async with state_lock:
+                        sources_failed.append(source_id)
+                        error_summary[source_id] = {
+                            "error_code": err_code,
+                            "error_message": str(exc),
+                        }
+                finally:
+                    await LockManager.release_lock(self._repository, source_id)
+                    TokenManager.clear_source_token(source_id)
+                    async with counts_update_lock:
+                        async with state_lock:
+                            listings_snapshot = total_listings
+                            details_snapshot = total_details
+                        if (
+                            last_reported_counts is None
+                            or listings_snapshot > last_reported_counts[0]
+                            or details_snapshot > last_reported_counts[1]
+                        ):
+                            await self._repository.update_operation_counts(
+                                operation_id=operation_id,
+                                listings_found=listings_snapshot,
+                                details_extracted=details_snapshot,
+                                files_downloaded=0,
+                            )
+                            last_reported_counts = (
+                                listings_snapshot,
+                                details_snapshot,
+                            )
+
+        results = await asyncio.gather(
+            *(_process_source(sid) for sid in source_ids),
+            return_exceptions=True,
+        )
+        for sid, res in zip(source_ids, results, strict=True):
+            if isinstance(res, asyncio.CancelledError):
                 operation_cancelled = True
-                break
-
-            acquired = await LockManager.acquire_lock(self._repository, source_id)
-            if not acquired:
-                error_summary[source_id] = {
-                    "error_code": "ERR_SOURCE_LOCKED",
-                    "error_message": "Source locked by concurrent process",
-                }
-                sources_failed.append(source_id)
-                continue
-
-            # [OMA-W008-T002] Wrap try/finally immediately after acquire_lock; release lock in finally:
-            source_token = TokenManager.create_source_token(source_id)
-            try:
-                source_obj = await self._repository.get_source(source_id)
-                config_obj = await self._repository.get_source_config(source_id)
-
-                if not source_obj:
-                    continue
-
-                # [OMA-W007-T003] Updated call site with source=source_obj
-                listings, details = await self._crawl_source_two_phases(
-                    operation_id=operation_id,
-                    source=source_obj,
-                    config_obj=config_obj,
-                    operation_token=operation_token,
-                    source_token=source_token,
-                )
-                total_listings += listings
-                total_details += details
-                await self._repository.record_source_success(source_id)
-                sources_succeeded.append(source_id)
-            except RateLimitedCooldownError as rle:
-                await self._repository.record_source_failure(
-                    source_id, cool_down_seconds=rle.cool_down_seconds
-                )
-                sources_failed.append(source_id)
-                error_summary[source_id] = {
-                    "error_code": rle.code,
-                    "error_message": str(rle),
-                }
-            # [OMA-W007-T002] Selective source cancellation; operation abort is re-raised after batch cleanup (Sonar S7497)
-            except asyncio.CancelledError:  # NOSONAR
-                if source_token.is_set() and not (
-                    operation_token and operation_token.is_set()
-                ):
-                    logger.info("Source %s crawl aborted selectively", source_id)
-                    sources_aborted.append(source_id)
-                    error_summary[source_id] = {
-                        "error_code": "ABORTED",
-                        "error_message": "Halted by user",
-                    }
-                else:
-                    logger.info("Operation %s cancelled during batch", operation_id)
-                    error_summary[source_id] = {
+                if sid not in sources_aborted:
+                    sources_aborted.append(sid)
+                error_summary.setdefault(
+                    sid,
+                    {
                         "error_code": "ABORTED",
                         "error_message": "Operation cancelled",
-                    }
-                    sources_aborted.append(source_id)
-                    operation_cancelled = True
-                    break
-            except Exception as exc:
-                logger.exception("Error crawling source %s: %s", source_id, exc)
-                await self._repository.record_source_failure(source_id)
-                sources_failed.append(source_id)
-                err_code = getattr(exc, "code", "ERR_EXTRACTION_FAILED")
-                error_summary[source_id] = {
-                    "error_code": err_code,
-                    "error_message": str(exc),
-                }
-            finally:
-                await LockManager.release_lock(self._repository, source_id)
-                TokenManager.clear_source_token(source_id)
-                await self._repository.update_operation_counts(
-                    operation_id=operation_id,
-                    listings_found=total_listings,
-                    details_extracted=total_details,
-                    files_downloaded=0,
+                    },
                 )
+            elif isinstance(res, BaseException):
+                logger.exception("Unhandled error crawling source %s: %s", sid, res)
+                if sid not in sources_failed:
+                    sources_failed.append(sid)
+                    try:
+                        await self._repository.record_source_failure(sid)
+                    except Exception as fail_exc:
+                        logger.warning(
+                            "Could not record failure for source %s: %s",
+                            sid,
+                            fail_exc,
+                        )
+                error_summary[sid] = {
+                    "error_code": getattr(res, "code", "ERR_EXTRACTION_FAILED"),
+                    "error_message": str(res),
+                }
 
         # [OMA-W008-T002] Persist sources_aborted into error_summary
         if sources_aborted:

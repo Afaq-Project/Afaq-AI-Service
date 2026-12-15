@@ -364,6 +364,14 @@ def test_settings_existing_core_defaults_preserved(
         "AI_TIMEOUT_SECONDS",
         "AI_MAX_RETRIES",
         "CRAWLER_MAX_CONCURRENT_CRAWLS",
+        "CRAWLER_MAX_CONCURRENT_BROWSER_PAGES",
+        "CRAWLER_MAX_CONCURRENT_SOURCES",
+        "CRAWLER_PAGE_TIMEOUT_SEC",
+        "CRAWLER_MAX_OPERATION_TIMEOUT_SEC",
+        "CRAWLER_DEFAULT_RATE_LIMIT_DELAY_SEC",
+        "CRAWLER_BROWSER_RECYCLE_PAGES",
+        "CRAWLER_HTTP_FIRST_ENABLED",
+        "CRAWLER_RENDERER_PROCESS_LIMIT",
         "S3_ATTACHMENTS_BUCKET",
         "AWS_REGION",
     ):
@@ -377,7 +385,15 @@ def test_settings_existing_core_defaults_preserved(
     assert settings.webhook_timeout == 15.0
     assert settings.ai_timeout_seconds == 60.0
     assert settings.ai_max_retries == 2
-    assert settings.crawler_max_concurrent_crawls == 1
+    assert settings.crawler_max_concurrent_crawls == 8
+    assert settings.crawler_max_concurrent_browser_pages == 2
+    assert settings.crawler_max_concurrent_sources == 4
+    assert settings.crawler_page_timeout_sec == 30
+    assert settings.crawler_max_operation_timeout_sec == 1200
+    assert settings.crawler_default_rate_limit_delay_sec == 1.0
+    assert settings.crawler_browser_recycle_pages == 250
+    assert settings.crawler_http_first_enabled is True
+    assert settings.crawler_renderer_process_limit == 2
     assert settings.s3_attachments_bucket == "afaq-attachments"
     assert settings.aws_region == "us-east-1"
 

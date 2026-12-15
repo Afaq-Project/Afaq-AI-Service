@@ -1,6 +1,8 @@
 # [OMA-W005-T041] FastAPI dependency injection protocols and container providers for scraping services
 """FastAPI protocols and dependency injection container providers for scraping services."""
 
+import inspect
+from collections.abc import AsyncIterator
 from typing import Annotated, Any, Protocol, runtime_checkable
 
 from fastapi import Depends
@@ -184,8 +186,16 @@ def reset_singleton_scraper_service() -> None:
     _singleton_scraper_service = None
 
 
+async def close_singleton_scraper_service() -> None:
+    """Close shared browser/HTTP resources on the singleton ScraperService if initialized."""
+    if _singleton_scraper_service is not None:
+        close_fn = getattr(_singleton_scraper_service, "close", None)
+        if callable(close_fn):
+            await close_fn()
+
+
 # [OMA-W005-T041] Dependency provider for ScraperService coordinator
-def get_scraper_service(
+async def get_scraper_service(
     webhook_client: Annotated[WebhookClient | None, Depends(get_webhook_client)] = None,
 ) -> ScraperService:
     """Dependency providing ScraperService instance sharing token registries."""
@@ -194,7 +204,7 @@ def get_scraper_service(
         client = webhook_client
         if client is None:
             try:
-                client = get_webhook_client()
+                client = await get_webhook_client()
             except Exception:
                 client = WebhookClient(webhook_url="")
         try:
@@ -230,49 +240,65 @@ def get_scraper_service(
 
 
 # [OMA-W005-T041] Dependency provider for DiscoveryService coordinator
-def get_discovery_service() -> DiscoveryService:
-    """Dependency providing DiscoveryService instance."""
-    return DiscoveryService()
+async def get_discovery_service() -> AsyncIterator[DiscoveryService]:
+    """Dependency providing DiscoveryService instance with lifecycle cleanup."""
+    service = DiscoveryService()
+    try:
+        yield service
+    finally:
+        close_fn = getattr(service, "close", None)
+        if callable(close_fn):
+            res = close_fn()
+            if inspect.isawaitable(res):
+                await res
 
 
 # [OMA-W005-T041] Dependency provider for CrawlerService
-def get_crawler_service(
-    settings: Annotated[Settings | None, Depends(get_settings)] = None,
-) -> CrawlerService:
-    """Dependency providing CrawlerService instance."""
-    return CrawlerService(settings=settings)
+async def get_crawler_service() -> AsyncIterator[CrawlerService]:
+    """Dependency providing CrawlerService instance with lifecycle cleanup."""
+    service = CrawlerService(settings=get_settings())
+    try:
+        yield service
+    finally:
+        close_fn = getattr(service, "close", None)
+        if callable(close_fn):
+            res = close_fn()
+            if inspect.isawaitable(res):
+                await res
 
 
 # [OMA-W005-T041] Dependency provider for PaginationService
-def get_pagination_service() -> PaginationService:
+async def get_pagination_service() -> PaginationService:
     """Dependency providing PaginationService instance."""
     return PaginationService()
 
 
 # [OMA-W005-T041] Dependency provider for PrioritizationService
-def get_prioritization_service() -> PrioritizationService:
+async def get_prioritization_service() -> PrioritizationService:
     """Dependency providing PrioritizationService instance."""
     return PrioritizationService()
 
 
+_language_classifier_service: LanguageClassifierService | None = None
+
+
 # [OMA-W005-T041] Dependency provider for LanguageClassifierService
-def get_language_classifier_service() -> LanguageClassifierService:
-    """Dependency providing LanguageClassifierService instance."""
-    return LanguageClassifierService()
+async def get_language_classifier_service() -> LanguageClassifierService:
+    """Dependency providing shared singleton LanguageClassifierService instance."""
+    global _language_classifier_service
+    if _language_classifier_service is None:
+        _language_classifier_service = LanguageClassifierService()
+    return _language_classifier_service
 
 
 # [OMA-W005-T041] Dependency provider for DocumentIngestionService
-def get_document_ingestion_service(
-    settings: Annotated[Settings | None, Depends(get_settings)] = None,
-) -> DocumentIngestionService:
+async def get_document_ingestion_service() -> DocumentIngestionService:
     """Dependency providing DocumentIngestionService instance."""
-    return DocumentIngestionService(settings=settings)
+    return DocumentIngestionService(settings=get_settings())
 
 
 # [OMA-W005-T041] Dependency provider for TemplateEngineService
-def get_template_engine_service(
-    settings: Annotated[Settings | None, Depends(get_settings)] = None,
-) -> TemplateEngineService:
+async def get_template_engine_service() -> TemplateEngineService:
     """Dependency providing TemplateEngineService instance."""
     try:
         from src.modules.core.database.repositories.scraping_repository import (
@@ -285,7 +311,9 @@ def get_template_engine_service(
     except Exception:
         _repo = None
         _llm = None
-    return TemplateEngineService(repository=_repo, settings=settings, llm_client=_llm)
+    return TemplateEngineService(
+        repository=_repo, settings=get_settings(), llm_client=_llm
+    )
 
 
 _cleaning_circuit_breaker: CircuitBreakerService | None = None
@@ -353,6 +381,7 @@ __all__ = [
     "ScraperServiceProtocol",
     "TemplateEngineServiceProtocol",
     # Dependency Providers & Factories
+    "close_singleton_scraper_service",
     "get_cleaning_orchestrator_service",
     "get_crawler_service",
     "get_discovery_service",

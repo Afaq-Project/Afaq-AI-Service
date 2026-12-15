@@ -6,7 +6,6 @@ import re
 from typing import Any
 
 import soupsieve
-from bs4 import BeautifulSoup
 from prisma.models import ScrapingTemplate
 from pydantic import BaseModel, ConfigDict
 
@@ -25,7 +24,7 @@ from src.modules.security.services.schema_validator_service import (
     SchemaValidatorService,
 )
 
-from .matcher import unwrap_json
+from .matcher import parse_html, unwrap_json
 from .metrics import FieldMetrics
 
 logger = logging.getLogger(__name__)
@@ -100,7 +99,7 @@ def extract_dom_snippet(html: str, degraded_field: str, max_chars: int = 1500) -
     if not html:
         return ""
     try:
-        soup = BeautifulSoup(html, "html.parser")
+        soup = parse_html(html)
         candidates = []
         field_clean = degraded_field.lower().replace("_", "")
         for tag in soup.find_all(True):

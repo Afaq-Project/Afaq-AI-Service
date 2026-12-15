@@ -24,7 +24,6 @@ from src.modules.scraping.services.scraper_service import ScraperService
 from src.modules.scraping.services.scraper_service.token_manager import TokenManager
 
 
-
 @pytest.fixture(autouse=True)
 def _mock_link_validator():
     async def _validate(url, allow_redirects=True):
@@ -775,3 +774,45 @@ async def test_get_operations_log_matches_operations_log_response(
     assert empty_response.status == "success"
     assert empty_response.data.total_count == 0
     assert len(empty_response.data.operations) == 0
+
+
+@pytest.mark.asyncio
+async def test_coordinator_records_sources_aborted_on_pre_try_cancelled_error(
+    scraping_repo: ScrapingRepository,
+    scraper_service: ScraperService,
+) -> None:
+    """Records sources_aborted in error_summary when CancelledError occurs before inner try block."""
+    source = await scraping_repo.create_source(
+        "https://pre-try-cancel.example.edu", name="Pre-Try Cancel Source"
+    )
+    await scraping_repo.upsert_source_config(
+        source.id,
+        {
+            "domain": "pre-try-cancel.example.edu",
+            "site_name": "Pre-Try Cancel",
+            "is_locked": False,
+        },
+    )
+    op = await scraping_repo.create_operation(
+        triggered_by="admin_api",
+        sources_attempted=[source.id],
+    )
+    TokenManager.create_operation_token(op.id)
+
+    with (
+        patch(
+            "src.modules.scraping.services.scraper_service.coordinator.LockManager.acquire_lock",
+            new=AsyncMock(side_effect=asyncio.CancelledError("Cancelled pre-try")),
+        ),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await scraper_service.run_scrape_operation(
+            operation_id=op.id,
+            prioritized_source_ids=[source.id],
+        )
+
+    updated_op = await scraping_repo.get_operation_by_id(op.id)
+    assert updated_op is not None
+    assert updated_op.status == OperationStatus.ABORTED.value
+    assert updated_op.error_summary["sources_aborted"] == [source.id]
+    assert updated_op.error_summary[source.id]["error_code"] == "ABORTED"

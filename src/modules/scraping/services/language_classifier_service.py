@@ -3,6 +3,7 @@
 import logging
 import math
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Any
 
@@ -16,6 +17,8 @@ DEFAULT_CONFIDENCE_THRESHOLD: float = 0.50
 UNDETERMINED_LANGUAGE: str = "und"
 # [OMA-W005-T036] Top candidates pool size for softmax normalization
 DEFAULT_TOP_K_CANDIDATES: int = 5
+# Maximum character budget passed to py3langid.rank per classification
+MAX_CLASSIFY_CHARS: int = 500
 
 
 # [OMA-W005-T036] Result of opportunity language classification
@@ -68,6 +71,10 @@ class LanguageClassifierService:
         """Configured confidence ceiling threshold."""
         return self._confidence_threshold
 
+    def warm_up(self) -> None:
+        """Pre-decompresses the py3langid LZMA model so first request avoids cold-start."""
+        py3langid.rank("warm up text")
+
     # [OMA-W005-T036] Helper to sanitize input and strip markup
     @staticmethod
     def _clean_text(text: str | None) -> str:
@@ -78,6 +85,26 @@ class LanguageClassifierService:
         cleaned = re.sub(r"<[^>]+>", " ", text)
         # Normalize whitespace
         return re.sub(r"\s+", " ", cleaned).strip()
+
+    @staticmethod
+    def _dominant_script(text: str) -> str | None:
+        counts: dict[str, int] = {}
+        for ch in text:
+            if not ch.isalpha():
+                continue
+            name = unicodedata.name(ch, "")
+            script = name.split(" ", 1)[0] if name else ""
+            if script:
+                counts[script] = counts.get(script, 0) + 1
+        if not counts:
+            return None
+        return max(counts, key=counts.__getitem__)
+
+    @classmethod
+    def _has_distinct_script(cls, title_text: str, body_text: str) -> bool:
+        title_script = cls._dominant_script(title_text)
+        body_script = cls._dominant_script(body_text)
+        return bool(title_script and body_script and title_script != body_script)
 
     # [OMA-W005-T036] Classify isolated text returning ISO 639-1 code and confidence
     def classify_text(
@@ -93,8 +120,15 @@ class LanguageClassifierService:
         if not cleaned or not any(c.isalpha() for c in cleaned):
             return UNDETERMINED_LANGUAGE, 0.0
 
+        sample = cleaned
+        if len(cleaned) > MAX_CLASSIFY_CHARS:
+            sample = cleaned[:MAX_CLASSIFY_CHARS]
+            last_space = sample.rfind(" ")
+            if last_space > MAX_CLASSIFY_CHARS // 2:
+                sample = sample[:last_space]
+
         try:
-            ranked = py3langid.rank(cleaned)[: self._top_k]
+            ranked = py3langid.rank(sample)[: self._top_k]
         except Exception as exc:
             logger.warning("py3langid rank failed on text sample: %s", exc)
             return UNDETERMINED_LANGUAGE, 0.0
@@ -128,8 +162,24 @@ class LanguageClassifierService:
         description: str | None,
     ) -> OpportunityLanguageResult:
         """Independently classifies title and body text and derives overall opportunity language."""
+        cleaned_title = self._clean_text(title)
+        cleaned_body = self._clean_text(description)
         title_lang, title_conf = self.classify_text(title, enforce_threshold=True)
         body_lang, body_conf = self.classify_text(description, enforce_threshold=True)
+
+        if (
+            cleaned_title
+            and cleaned_body
+            and body_lang != UNDETERMINED_LANGUAGE
+            and body_conf >= self._confidence_threshold
+        ):
+            is_trusted_title = title_lang != UNDETERMINED_LANGUAGE and (
+                title_lang == body_lang
+                or self._has_distinct_script(cleaned_title, cleaned_body)
+                or (len(cleaned_title) >= 60 and title_conf >= 0.90)
+            )
+            if not is_trusted_title:
+                title_lang = body_lang
 
         # Resolve overall language: prefer body text if decisive; fallback to title; or combine
         if (

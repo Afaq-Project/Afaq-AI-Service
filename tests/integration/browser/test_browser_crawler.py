@@ -318,7 +318,7 @@ async def test_rate_limited_cooldown_error(
 async def test_browser_context_cleanup_on_success(
     fixture_server: LocalFixtureServer,
 ) -> None:
-    """Verifies browser, context, and page instances are explicitly closed after successful crawl."""
+    """Verifies page/context close per crawl while pooled browser closes on crawler.close()."""
     crawler = CrawlerService()
     target_url = f"{fixture_server.base_url}/js-rendered"
 
@@ -348,12 +348,15 @@ async def test_browser_context_cleanup_on_success(
         patch.object(BrowserContext, "close", tracked_context_close),
         patch.object(Page, "close", tracked_page_close),
     ):
-        result = await crawler.crawl_page(url=target_url)
-        assert result.status_code == 200
+        try:
+            result = await crawler.crawl_page(url=target_url)
+            assert result.status_code == 200
+            assert "page" in closed_resources
+            assert "context" in closed_resources
+            assert "browser" not in closed_resources
+        finally:
+            await crawler.close()
 
-    # Ensure page, context, and browser close were all invoked
-    assert "page" in closed_resources
-    assert "context" in closed_resources
     assert "browser" in closed_resources
 
 
@@ -361,7 +364,7 @@ async def test_browser_context_cleanup_on_success(
 async def test_browser_context_cleanup_on_exception(
     fixture_server: LocalFixtureServer,
 ) -> None:
-    """Verifies browser, context, and page instances are closed when crawl encounters an error."""
+    """Verifies page/context close on crawl error while pooled browser closes on crawler.close()."""
     crawler = CrawlerService()
     target_url = f"{fixture_server.base_url}/bot-challenge"
 
@@ -391,12 +394,16 @@ async def test_browser_context_cleanup_on_exception(
         patch.object(BrowserContext, "close", tracked_context_close),
         patch.object(Page, "close", tracked_page_close),
     ):
-        with pytest.raises(AccessChallengeBlockedError):
-            await crawler.crawl_page(url=target_url)
+        try:
+            with pytest.raises(AccessChallengeBlockedError):
+                await crawler.crawl_page(url=target_url)
 
-    # All resources must be safely cleaned up despite the exception
-    assert "page" in closed_resources
-    assert "context" in closed_resources
+            assert "page" in closed_resources
+            assert "context" in closed_resources
+            assert "browser" not in closed_resources
+        finally:
+            await crawler.close()
+
     assert "browser" in closed_resources
 
 
@@ -404,7 +411,7 @@ async def test_browser_context_cleanup_on_exception(
 async def test_browser_context_cleanup_on_cancellation(
     fixture_server: LocalFixtureServer,
 ) -> None:
-    """Verifies browser, context, and page instances are cleaned up when crawl task is cancelled."""
+    """Verifies page/context close on cancellation while pooled browser closes on crawler.close()."""
     crawler = CrawlerService()
     target_url = f"{fixture_server.base_url}/js-rendered"
 
@@ -445,24 +452,28 @@ async def test_browser_context_cleanup_on_cancellation(
         patch.object(BrowserContext, "close", tracked_context_close),
         patch.object(Page, "close", tracked_page_close),
     ):
-        # We pass a non-existent selector with a timeout, and cancel mid-flight
-        crawl_task = asyncio.create_task(
-            crawler.crawl_page(
-                url=target_url, wait_for_selector="#non-existent-selector"
-            )
-        )
-
-        # Wait deterministically until page is instantiated before cancelling
-        await page_created_event.wait()
-        await asyncio.sleep(0.2)
-        crawl_task.cancel()
-
         try:
-            await crawl_task
-        except asyncio.CancelledError:
-            pass
+            # We pass a non-existent selector with a timeout, and cancel mid-flight
+            crawl_task = asyncio.create_task(
+                crawler.crawl_page(
+                    url=target_url, wait_for_selector="#non-existent-selector"
+                )
+            )
 
-    # Verify browser resource cleanup was triggered by finally block
-    assert "page" in closed_resources
-    assert "context" in closed_resources
+            # Wait deterministically until page is instantiated before cancelling
+            await page_created_event.wait()
+            await asyncio.sleep(0.2)
+            crawl_task.cancel()
+
+            try:
+                await crawl_task
+            except asyncio.CancelledError:
+                pass
+
+            assert "page" in closed_resources
+            assert "context" in closed_resources
+            assert "browser" not in closed_resources
+        finally:
+            await crawler.close()
+
     assert "browser" in closed_resources

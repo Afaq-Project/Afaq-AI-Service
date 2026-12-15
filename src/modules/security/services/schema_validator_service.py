@@ -354,7 +354,10 @@ class SchemaValidatorService:
         if not sample_html:
             return 0.0
 
-        soup = bs4.BeautifulSoup(sample_html, "html.parser")
+        try:
+            soup = bs4.BeautifulSoup(sample_html, "lxml")
+        except bs4.FeatureNotFound:
+            soup = bs4.BeautifulSoup(sample_html, "html.parser")
         total_latency_ms = 0.0
         for sel, compiled in compiled_selectors:
             elapsed_ms = await cls._execute_dry_run_match(compiled, sel, soup)

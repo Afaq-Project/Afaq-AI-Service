@@ -1,8 +1,10 @@
 # [OMA-W006-T008] Public facade for TemplateEngineService package
 
 import logging
+import time
 from typing import Any
 
+from bs4 import BeautifulSoup
 from prisma.models import ScrapingTemplate
 
 from src.modules.core.config.settings import Settings, get_settings
@@ -25,6 +27,7 @@ from .matcher import (
     extract_selectors_map,
     extract_with_template,
     match_template_deterministic,
+    parse_html,
     unwrap_json,
 )
 from .metrics import FieldMetrics, update_field_metrics_in_db
@@ -39,6 +42,8 @@ from .micro_repair import (
 )
 
 logger = logging.getLogger(__name__)
+
+TEMPLATE_CACHE_TTL_SECONDS: float = 60.0
 
 
 class TemplateEngineService:
@@ -65,20 +70,69 @@ class TemplateEngineService:
         repository: ScrapingRepository | None = None,
         settings: Settings | None = None,
         llm_client: StructuredGenerator | None = None,
+        template_cache_ttl_seconds: float = TEMPLATE_CACHE_TTL_SECONDS,
     ) -> None:
         self._repository = repository
         self._settings = settings or get_settings()
         self._llm_client = llm_client
+        self._template_cache_ttl_seconds = template_cache_ttl_seconds
+        self._template_cache: dict[
+            tuple[str, int], tuple[float, list[ScrapingTemplate]]
+        ] = {}
+
+    def invalidate_template_cache(
+        self,
+        source_id: str | None = None,
+        level: int | None = None,
+        template_id: str | None = None,
+    ) -> None:
+        """Invalidates cached templates for a source/level, template ID, or all entries."""
+        if source_id is not None and level is not None:
+            self._template_cache.pop((source_id, level), None)
+            return
+        if source_id is not None:
+            for key in [k for k in self._template_cache if k[0] == source_id]:
+                self._template_cache.pop(key, None)
+            return
+        if template_id is not None:
+            for key, (_, tpls) in list(self._template_cache.items()):
+                if any(getattr(t, "id", None) == template_id for t in tpls):
+                    self._template_cache.pop(key, None)
+            return
+        self._template_cache.clear()
+
+    async def _get_templates_cached(
+        self, source_id: str, level: int
+    ) -> list[ScrapingTemplate]:
+        cache_key = (source_id, level)
+        now = time.monotonic()
+        cached = self._template_cache.get(cache_key)
+        if cached is not None:
+            cached_at, cached_templates = cached
+            if (now - cached_at) < self._template_cache_ttl_seconds:
+                return cached_templates
+
+        templates = await self._repository.get_templates_for_source(source_id, level)
+        self._template_cache[cache_key] = (now, list(templates))
+        return templates
 
     def match_template_deterministic(
-        self, html: str, templates: list[ScrapingTemplate]
+        self,
+        html: str,
+        templates: list[ScrapingTemplate],
+        *,
+        soup: BeautifulSoup | None = None,
     ) -> ScrapingTemplate | None:
-        return match_template_deterministic(html, templates)
+        return match_template_deterministic(html, templates, soup=soup)
 
     def extract_with_template(
-        self, html: str, template: ScrapingTemplate
+        self,
+        html: str,
+        template: ScrapingTemplate,
+        *,
+        soup: BeautifulSoup | None = None,
     ) -> ExtractionResult:
-        return extract_with_template(html, template)
+        return extract_with_template(html, template, soup=soup)
 
     async def update_field_metrics(
         self,
@@ -99,13 +153,20 @@ class TemplateEngineService:
         template: ScrapingTemplate,
         degraded_field: str,
     ) -> ScrapingTemplate:
-        return await repair_field_with_llm(
+        repaired = await repair_field_with_llm(
             html=html,
             template=template,
             degraded_field=degraded_field,
             repository=self._repository,
             llm_client=self._llm_client,
         )
+        self.invalidate_template_cache(
+            source_id=getattr(repaired, "source_id", None)
+            or getattr(template, "source_id", None),
+            level=getattr(repaired, "level", None) or getattr(template, "level", None),
+            template_id=getattr(template, "id", None),
+        )
+        return repaired
 
     async def get_or_synthesize_template(
         self,
@@ -114,12 +175,13 @@ class TemplateEngineService:
         html: str,
         layout_signature: str,
         schema_candidate: dict[str, Any] | None = None,
+        soup: BeautifulSoup | None = None,
     ) -> ScrapingTemplate | None:
         """Load templates for source/level, match deterministically, or synthesize
         via LLM, validate, and persist. Returns None on failure.
         """
-        templates = await self._repository.get_templates_for_source(source_id, level)
-        matched = self.match_template_deterministic(html, templates)
+        templates = await self._get_templates_cached(source_id, level)
+        matched = self.match_template_deterministic(html, templates, soup=soup)
         if matched is not None:
             return matched
 
@@ -139,19 +201,21 @@ class TemplateEngineService:
         if not getattr(validation, "is_valid", False):
             return None
         try:
-            return await self._repository.create_template(
+            created = await self._repository.create_template(
                 source_id=source_id,
                 level=level,
                 layout_signature=layout_signature,
                 template_schema=schema_candidate,
                 schema_type="CSS",
             )
+            self.invalidate_template_cache(source_id=source_id, level=level)
+            return created
         except Exception as exc:
             logger.warning("Template persistence failed: %s", exc)
             return None
 
     async def _synthesize_schema(self, level: int, html: str) -> dict[str, Any] | None:
-        from pydantic import BaseModel, ConfigDict, Field
+        from pydantic import BaseModel, ConfigDict
 
         from src.modules.scraping.services.discovery_service.prompts import (
             package_untrusted_prompt,
@@ -176,10 +240,6 @@ class TemplateEngineService:
             application_link_selector: str | None = None
 
         try:
-            from src.modules.scraping.services.discovery_service.onboarding import (
-                DiscoveryService,
-            )
-
             skeleton = skeletonize_dom(html)
             prompt = package_untrusted_prompt(
                 skeleton, user_instruction="Generate extraction selectors."
@@ -227,4 +287,5 @@ __all__ = [
     "MAX_TEXT_BOUND_CHARS",
     "SOFT_DRIFT_THRESHOLD",
     "CONTAINER_SELECTOR_KEYS",
+    "parse_html",
 ]

@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, FeatureNotFound
 
 from src.modules.cleaning.models import (
     DateNormalizationResult,
@@ -294,7 +294,12 @@ class ContentNormalizerService:
 
     @staticmethod
     def _strip_html(raw_html: str) -> str:
-        soup = BeautifulSoup(raw_html, "html.parser")
+        # Strip NUL bytes before lxml parsing so lxml does not replace them with U+FFFD.
+        sanitized = raw_html.replace("\x00", "")
+        try:
+            soup = BeautifulSoup(sanitized, "lxml")
+        except FeatureNotFound:
+            soup = BeautifulSoup(sanitized, "html.parser")
         for tag in soup(["script", "style"]):
             tag.decompose()
         return soup.get_text(separator=" ")

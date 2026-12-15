@@ -1,6 +1,6 @@
 # [OMA-W005-T028] [OMA-W005-T029] [OMA-W005-T032] [OMA-W008-T007] Unit tests for TemplateEngineService
 
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from bs4 import BeautifulSoup
@@ -16,6 +16,7 @@ from src.modules.scraping.services.template_engine_service import (
     FieldMetrics,
     MicroRepairResponse,
     TemplateEngineService,
+    parse_html,
 )
 from src.modules.scraping.services.template_engine_service.matcher import (
     evaluate_gate_3_text_bounds,
@@ -653,3 +654,115 @@ def test_gate_3_text_bounds_check():
     matched = engine.match_template_deterministic(html_substantive, [template])
     assert matched is not None
     assert matched.id == "t_gate3"
+
+
+def test_parse_html_and_soup_reuse_avoids_reparse():
+    """Verifies parse_html and passing soup= reuses parsed DOM across match and extract."""
+    html = """
+    <html><body>
+        <article class="grant-detail">
+            <h1 class="title">Horizon Europe Grant</h1>
+            <div class="content">Funding for international researchers.</div>
+        </article>
+    </body></html>
+    """
+    soup = parse_html(html)
+    assert isinstance(soup, BeautifulSoup)
+
+    template = ScrapingTemplate.model_construct(
+        id="tpl_soup_reuse",
+        level=2,
+        version=1,
+        hit_count=10,
+        template_schema={
+            "schema_name": "detail_l2",
+            "selectors": {"title": ".title", "content": ".content"},
+        },
+    )
+    engine = TemplateEngineService()
+
+    with patch(
+        "src.modules.scraping.services.template_engine_service.matcher.parse_html"
+    ) as spy_parse:
+        matched = engine.match_template_deterministic(html, [template], soup=soup)
+        extracted = engine.extract_with_template(html, template, soup=soup)
+
+    spy_parse.assert_not_called()
+    assert matched is template
+    assert extracted.success is True
+    assert extracted.data["title"] == "Horizon Europe Grant"
+    assert extracted.data["content"] == "Funding for international researchers."
+
+
+@pytest.mark.asyncio
+async def test_template_cache_hit_and_invalidation_on_create_template(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Verifies TTL cache hit avoids repeated DB loads and invalidates after create_template."""
+    now_mono = 100.0
+    monkeypatch.setattr(
+        "src.modules.scraping.services.template_engine_service.time.monotonic",
+        lambda: now_mono,
+    )
+
+    html = (
+        "<html><body><article><h1>Global Fellowship</h1>"
+        "<p class='body'>Full tuition and stipend support.</p></article></body></html>"
+    )
+    soup = parse_html(html)
+    schema_candidate = {
+        "schema_name": "detail_l2",
+        "selectors": {"title": "h1", "content": ".body"},
+    }
+    created_tpl = ScrapingTemplate.model_construct(
+        id="tpl_created",
+        source_id="src-cache",
+        level=2,
+        version=1,
+        hit_count=1,
+        template_schema=schema_candidate,
+    )
+
+    mock_repo = MagicMock()
+    mock_repo.get_templates_for_source = AsyncMock(side_effect=[[], [created_tpl]])
+    mock_repo.create_template = AsyncMock(return_value=created_tpl)
+
+    engine = TemplateEngineService(
+        repository=mock_repo, template_cache_ttl_seconds=60.0
+    )
+
+    # Call 1: cache miss -> DB returns [] -> schema validated & persisted -> cache invalidated
+    res1 = await engine.get_or_synthesize_template(
+        source_id="src-cache",
+        level=2,
+        html=html,
+        layout_signature="sig-1",
+        schema_candidate=schema_candidate,
+        soup=soup,
+    )
+    assert res1 is created_tpl
+    mock_repo.create_template.assert_awaited_once()
+    assert mock_repo.get_templates_for_source.await_count == 1
+
+    # Call 2: cache was invalidated by create_template -> re-queries DB and populates cache
+    res2 = await engine.get_or_synthesize_template(
+        source_id="src-cache",
+        level=2,
+        html=html,
+        layout_signature="sig-1",
+        soup=soup,
+    )
+    assert res2 is created_tpl
+    assert mock_repo.get_templates_for_source.await_count == 2
+
+    # Call 3: within TTL -> served from cache without DB query
+    now_mono = 120.0
+    res3 = await engine.get_or_synthesize_template(
+        source_id="src-cache",
+        level=2,
+        html=html,
+        layout_signature="sig-1",
+        soup=soup,
+    )
+    assert res3 is created_tpl
+    assert mock_repo.get_templates_for_source.await_count == 2

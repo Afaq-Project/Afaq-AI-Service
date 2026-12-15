@@ -11,7 +11,7 @@ from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from prisma.errors import UniqueViolationError
+from prisma.errors import PrismaError, UniqueViolationError
 from prisma.models import (
     ScrapeOperation,
     Source,
@@ -20,6 +20,7 @@ from prisma.models import (
 
 from prisma import Prisma
 from src.modules.core.database.repositories.scraping_repository import (
+    GrantDetailCreateInput,
     ScrapingRepository,
 )
 
@@ -542,3 +543,185 @@ async def test_operation_ordering_and_pagination(
     # Invariant 5: Count matches total completed operations
     total_completed = await pg_harness.repo.count_operations(status="completed")
     assert total_completed >= 5
+
+
+# =============================================================================
+# Scenario G: Batch grant detail persistence, listing status update, & URL lookup
+# =============================================================================
+@pytest.mark.asyncio
+async def test_batch_grant_details_and_mark_listings_extracted(
+    pg_harness: DatabaseTestHarness,
+) -> None:
+    """Verifies create_grant_details_batch, mark_listings_extracted_batch, and get_grant_details_by_source_urls."""
+    source = await pg_harness.create_source(name_prefix="batch-grants")
+    other_source = await pg_harness.create_source(name_prefix="batch-grants-other")
+    operation = await pg_harness.create_operation(sources_attempted=[source.id])
+
+    url_1 = f"https://batch.example.edu/grants/{uuid.uuid4()}"
+    url_2 = f"https://batch.example.edu/grants/{uuid.uuid4()}"
+    listing_page = "https://batch.example.edu/grants"
+
+    listing_1 = await pg_harness.repo.create_listing(
+        operation_id=operation.id,
+        source_id=source.id,
+        discovered_url=url_1,
+        listing_page_url=listing_page,
+    )
+    listing_2 = await pg_harness.repo.create_listing(
+        operation_id=operation.id,
+        source_id=source.id,
+        discovered_url=url_2,
+        listing_page_url=listing_page,
+    )
+    other_listing = await pg_harness.repo.create_listing(
+        operation_id=operation.id,
+        source_id=other_source.id,
+        discovered_url=url_1,
+        listing_page_url=listing_page,
+    )
+
+    assert await pg_harness.repo.create_grant_details_batch([]) == 0
+    assert await pg_harness.repo.mark_listings_extracted_batch([]) == 0
+    assert await pg_harness.repo.get_grant_details_by_source_urls(source.id, []) == []
+
+    group_id = str(uuid.uuid4())
+    batch_inputs = [
+        GrantDetailCreateInput(
+            operation_id=operation.id,
+            source_id=source.id,
+            source_url=url_1,
+            raw_payload={"schema_version": "1.0", "title": "Batch Grant 1"},
+            listing_id=listing_1.id,
+            opportunity_group_id=group_id,
+            title_language="en",
+            body_language="en",
+            language_confidence=0.99,
+        ),
+        GrantDetailCreateInput(
+            operation_id=operation.id,
+            source_id=source.id,
+            source_url=url_2,
+            raw_payload={"schema_version": "1.0", "title": "Batch Grant 2"},
+            listing_id=listing_2.id,
+            opportunity_group_id=group_id,
+            title_language="ar",
+            body_language="en",
+            language_confidence=0.95,
+        ),
+    ]
+
+    inserted = await pg_harness.repo.create_grant_details_batch(batch_inputs)
+    assert inserted == 2
+
+    # Insert same URL under another source to verify source_id isolation in lookup.
+    await pg_harness.repo.create_grant_details_batch(
+        [
+            GrantDetailCreateInput(
+                operation_id=operation.id,
+                source_id=other_source.id,
+                source_url=url_1,
+                raw_payload={"schema_version": "1.0", "title": "Other Source Grant"},
+                listing_id=other_listing.id,
+            )
+        ]
+    )
+
+    updated_listings = await pg_harness.repo.mark_listings_extracted_batch(
+        [listing_1.id, listing_2.id]
+    )
+    assert updated_listings == 2
+
+    db_listings = await pg_harness.db.rawlisting.find_many(
+        where={"id": {"in": [listing_1.id, listing_2.id]}}
+    )
+    assert len(db_listings) == 2
+    assert all(row.status == "details_extracted" for row in db_listings)
+
+    fetched = await pg_harness.repo.get_grant_details_by_source_urls(
+        source_id=source.id,
+        source_urls=[url_1, url_2, "https://batch.example.edu/grants/missing"],
+    )
+    assert len(fetched) == 2
+    assert all(rec.source_id == source.id for rec in fetched)
+    assert {rec.source_url for rec in fetched} == {url_1, url_2}
+    assert {rec.listing_id for rec in fetched} == {listing_1.id, listing_2.id}
+
+
+# =============================================================================
+# Scenario H: Atomic persist_grant_details_batch commit & mid-tx rollback
+# =============================================================================
+@pytest.mark.asyncio
+async def test_persist_grant_details_batch_atomic_commit_and_rollback(
+    pg_harness: DatabaseTestHarness,
+) -> None:
+    """Verifies persist_grant_details_batch commits atomically and rolls back both tables on failure."""
+    source = await pg_harness.create_source(name_prefix="atomic-grants")
+    operation = await pg_harness.create_operation(sources_attempted=[source.id])
+    listing_page = "https://atomic.example.edu/grants"
+
+    url_1 = f"https://atomic.example.edu/grants/{uuid.uuid4()}"
+    url_2 = f"https://atomic.example.edu/grants/{uuid.uuid4()}"
+    listing_1 = await pg_harness.repo.create_listing(
+        operation_id=operation.id,
+        source_id=source.id,
+        discovered_url=url_1,
+        listing_page_url=listing_page,
+    )
+    listing_2 = await pg_harness.repo.create_listing(
+        operation_id=operation.id,
+        source_id=source.id,
+        discovered_url=url_2,
+        listing_page_url=listing_page,
+    )
+
+    detail_inputs = [
+        GrantDetailCreateInput(
+            operation_id=operation.id,
+            source_id=source.id,
+            source_url=url_1,
+            raw_payload={"schema_version": "1.0", "title": "Atomic Grant 1"},
+            listing_id=listing_1.id,
+        ),
+        GrantDetailCreateInput(
+            operation_id=operation.id,
+            source_id=source.id,
+            source_url=url_2,
+            raw_payload={"schema_version": "1.0", "title": "Atomic Grant 2"},
+            listing_id=listing_2.id,
+        ),
+    ]
+
+    # 1. Mid-transaction failure after create_many must roll back RawGrantDetail inserts & keep listings pending
+    with pytest.raises(PrismaError):
+        await pg_harness.repo.persist_grant_details_batch(
+            detail_inputs, ["not-a-valid-uuid"]
+        )
+
+    rolled_back_details = await pg_harness.db.rawgrantdetail.find_many(
+        where={"source_id": source.id}
+    )
+    assert rolled_back_details == []
+
+    unmodified_listings = await pg_harness.db.rawlisting.find_many(
+        where={"id": {"in": [listing_1.id, listing_2.id]}}
+    )
+    assert len(unmodified_listings) == 2
+    assert all(row.status == "pending_detail_crawl" for row in unmodified_listings)
+
+    # 2. Normal execution commits both RawGrantDetail rows and RawListing statuses atomically
+    inserted = await pg_harness.repo.persist_grant_details_batch(
+        detail_inputs, [listing_1.id, listing_2.id]
+    )
+    assert inserted == 2
+
+    committed_details = await pg_harness.db.rawgrantdetail.find_many(
+        where={"source_id": source.id}
+    )
+    assert len(committed_details) == 2
+    assert {row.source_url for row in committed_details} == {url_1, url_2}
+
+    extracted_listings = await pg_harness.db.rawlisting.find_many(
+        where={"id": {"in": [listing_1.id, listing_2.id]}}
+    )
+    assert len(extracted_listings) == 2
+    assert all(row.status == "details_extracted" for row in extracted_listings)

@@ -1,11 +1,12 @@
 # [OMA-W006-T007] Onboarding coordinator for DiscoveryService
 
+import inspect
 import logging
 import urllib.parse
 from typing import Any
 
 import httpx
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, FeatureNotFound
 
 from src.modules.core.config.settings import Settings, get_settings
 from src.modules.core.database.repositories.scraping_repository import (
@@ -44,6 +45,14 @@ from .skeletonizer import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _parse_html(html: str) -> BeautifulSoup:
+    """Parses HTML using lxml with safe fallback to html.parser."""
+    try:
+        return BeautifulSoup(html, HTML_PARSER)
+    except FeatureNotFound:
+        return BeautifulSoup(html, "html.parser")
 
 
 class DiscoveryService:
@@ -86,6 +95,14 @@ class DiscoveryService:
     @property
     def crawler(self) -> CrawlerService:
         return self._crawler
+
+    async def close(self) -> None:
+        """Close underlying crawler resources."""
+        close_fn = getattr(self._crawler, "close", None)
+        if callable(close_fn):
+            res = close_fn()
+            if inspect.isawaitable(res):
+                await res
 
     @classmethod
     def _collapse_repetitive_elements(
@@ -140,7 +157,9 @@ class DiscoveryService:
             max_hops = 5
             visited = {current_url}
 
-            def _pinned_request_url(canonical: str, ip: str, port: int, scheme: str) -> str:
+            def _pinned_request_url(
+                canonical: str, ip: str, port: int, scheme: str
+            ) -> str:
                 parsed = urllib.parse.urlsplit(canonical)
                 host_ip = ip
                 if ":" in host_ip and not host_ip.startswith("["):
@@ -289,7 +308,7 @@ class DiscoveryService:
             and discovery.card_container_selector
         ):
             try:
-                soup_entry = BeautifulSoup(homepage_html, HTML_PARSER)
+                soup_entry = _parse_html(homepage_html)
                 card_el = soup_entry.select_one(discovery.card_container_selector)
                 if card_el:
                     a_tag = card_el.find("a", href=True)
@@ -546,7 +565,6 @@ class DiscoveryService:
         # 8. Template synthesis is deferred to runtime phases. Onboarding only
         #    records catalog navigation; it never analyzes a generic homepage as
         #    a detail page and never creates Level 1/Level 2 scraper templates.
-        detail_discovery = None
         has_multi_tab = False
         tab_container_selector = None
         has_multi_page = False

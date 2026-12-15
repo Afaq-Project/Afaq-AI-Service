@@ -4,13 +4,22 @@ import json
 import logging
 from typing import Any
 
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, FeatureNotFound
 from prisma.models import ScrapingTemplate
 
 from src.modules.scraping.exceptions import ERR_EXTRACTION_FAILED
 from src.modules.scraping.models import ExtractionResult
 
 logger = logging.getLogger(__name__)
+
+
+def parse_html(html: str) -> BeautifulSoup:
+    """Parses HTML using C-backed lxml parser with safe fallback to html.parser."""
+    try:
+        return BeautifulSoup(html, "lxml")
+    except FeatureNotFound:
+        return BeautifulSoup(html, "html.parser")
+
 
 COVERAGE_THRESHOLD: float = 0.80
 MAX_TEXT_BOUND_CHARS: int = 500_000
@@ -212,17 +221,20 @@ def extract_list_values(context: BeautifulSoup | Any, sel: str) -> list[str]:
 
 
 def match_template_deterministic(
-    html: str, templates: list[ScrapingTemplate]
+    html: str,
+    templates: list[ScrapingTemplate],
+    *,
+    soup: BeautifulSoup | None = None,
 ) -> ScrapingTemplate | None:
     """Evaluates incoming HTML against candidate templates ordered by hit count."""
-    if not html or not html.strip() or not templates:
+    if not templates or (soup is None and (not html or not html.strip())):
         return None
 
     sorted_templates = sorted(
         templates, key=lambda t: getattr(t, "hit_count", 0) or 0, reverse=True
     )
 
-    soup = BeautifulSoup(html, "html.parser")
+    parsed_soup = soup if soup is not None else parse_html(html)
 
     for template in sorted_templates:
         schema = unwrap_json(template.template_schema)
@@ -233,10 +245,12 @@ def match_template_deterministic(
         if not selectors:
             continue
 
-        if not evaluate_gate_1_container(soup, selectors):
+        if not evaluate_gate_1_container(parsed_soup, selectors):
             continue
 
-        gate_2_passed, extracted_texts = evaluate_gate_2_coverage(soup, selectors)
+        gate_2_passed, extracted_texts = evaluate_gate_2_coverage(
+            parsed_soup, selectors
+        )
         if not gate_2_passed:
             continue
 
@@ -359,9 +373,14 @@ def extract_level_2_detail(
     )
 
 
-def extract_with_template(html: str, template: ScrapingTemplate) -> ExtractionResult:
+def extract_with_template(
+    html: str,
+    template: ScrapingTemplate,
+    *,
+    soup: BeautifulSoup | None = None,
+) -> ExtractionResult:
     """Extracts catalog cards or detail fields using CSS selectors in template."""
-    if not html or not html.strip():
+    if soup is None and (not html or not html.strip()):
         return ExtractionResult(
             url="",
             level=template.level,
@@ -374,13 +393,13 @@ def extract_with_template(html: str, template: ScrapingTemplate) -> ExtractionRe
         )
 
     try:
-        soup = BeautifulSoup(html, "html.parser")
+        parsed_soup = soup if soup is not None else parse_html(html)
         schema = unwrap_json(template.template_schema)
         selectors = extract_selectors_map(schema)
 
         if template.level == 1:
-            return extract_level_1_catalog(soup, template, selectors)
-        return extract_level_2_detail(soup, template, selectors)
+            return extract_level_1_catalog(parsed_soup, template, selectors)
+        return extract_level_2_detail(parsed_soup, template, selectors)
 
     except Exception as exc:
         logger.exception("Extraction failed with template %s: %s", template.id, exc)

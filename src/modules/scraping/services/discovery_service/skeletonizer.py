@@ -3,11 +3,20 @@
 import logging
 from typing import Any
 
-from bs4 import BeautifulSoup, Comment, NavigableString, Tag
+from bs4 import BeautifulSoup, Comment, FeatureNotFound, NavigableString, Tag
 
 logger = logging.getLogger(__name__)
 
-HTML_PARSER = "html.parser"
+HTML_PARSER = "lxml"
+
+
+def _parse_html(html: str) -> BeautifulSoup:
+    """Parses HTML using lxml with safe fallback to html.parser."""
+    try:
+        return BeautifulSoup(html, HTML_PARSER)
+    except FeatureNotFound:
+        return BeautifulSoup(html, "html.parser")
+
 
 # Tags to strip during aggressive DOM skeletonization
 NOISE_TAGS = {
@@ -79,18 +88,34 @@ def skeletonize_dom(
     if not html or not isinstance(html, str) or not html.strip():
         return ""
 
-    soup = BeautifulSoup(html, HTML_PARSER)
+    soup = _parse_html(html)
 
     # 1. Remove noise tags
-    for t in list(soup.find_all(list(NOISE_TAGS))):
+    for t in list(soup.find_all(NOISE_TAGS)):
         t.decompose()
 
-    # 2. Remove HTML comments using non-deprecated string= argument
-    for comment in list(soup.find_all(string=lambda t: isinstance(t, Comment))):
-        comment.extract()
+    # 2. Collapse repetitive cards to 2 representative items before attribute/text passes
+    collapse_repetitive_elements(soup, max_keep=2)
 
-    # 3. Clean non-essential attributes and strip data URIs
-    for tag in list(soup.find_all(True)):
+    # 3. Remove HTML comments and truncate long text nodes in a single pass
+    for node in list(soup.find_all(string=True)):
+        if isinstance(node, Comment):
+            node.extract()
+        elif isinstance(node, NavigableString):
+            text_str = node.strip()
+            if len(text_str) > 120:
+                node.replace_with(text_str[:120] + "...")
+
+    # 4. Remove empty elements bottom-up and clean non-essential attributes in a single pass
+    void_tags = {"br", "hr", "img", "input"}
+    for tag in reversed(list(soup.find_all(True))):
+        if (
+            tag.name not in void_tags
+            and not tag.contents
+            and not tag.get_text(strip=True)
+        ):
+            tag.decompose()
+            continue
         tag.attrs = {
             k: v for k, v in tag.attrs.items() if k.lower() in PRESERVED_ATTRIBUTES
         }
@@ -98,17 +123,16 @@ def skeletonize_dom(
         if isinstance(src, str) and src.lower().startswith("data:"):
             tag["src"] = ""
 
-    # 4. Collapse repetitive cards to 2 representative items
-    collapse_repetitive_elements(soup, max_keep=2)
+    result = str(soup)
+    if len(result) * 4 <= target_max_bytes:
+        return result
 
-    # 5. Remove empty elements
-    void_tags = {"br", "hr", "img", "input"}
-    for tag in list(soup.find_all(True)):
-        if tag.name not in void_tags:
-            if not tag.contents and not tag.get_text(strip=True):
-                tag.decompose()
+    result_bytes = result.encode("utf-8")
+    if len(result_bytes) <= target_max_bytes:
+        return result
 
-    # 6. Truncate long text nodes using non-deprecated string= argument
+    # 5. Apply second-pass aggressive pruning only when exceeding byte budget
+    collapse_repetitive_elements(soup, max_keep=1)
     for text_node in list(
         soup.find_all(
             string=lambda t: isinstance(t, NavigableString)
@@ -116,29 +140,13 @@ def skeletonize_dom(
         )
     ):
         text_str = text_node.strip()
-        if len(text_str) > 120:
-            text_node.replace_with(text_str[:120] + "...")
-
+        if len(text_str) > 40:
+            text_node.replace_with(text_str[:40] + "...")
     result = str(soup)
     result_bytes = result.encode("utf-8")
 
-    # 7. Check target bounds; apply second-pass aggressive pruning if exceeding max
-    if len(result_bytes) > target_max_bytes:
-        collapse_repetitive_elements(soup, max_keep=1)
-        for text_node in list(
-            soup.find_all(
-                string=lambda t: isinstance(t, NavigableString)
-                and not isinstance(t, Comment)
-            )
-        ):
-            text_str = text_node.strip()
-            if len(text_str) > 40:
-                text_node.replace_with(text_str[:40] + "...")
-        result = str(soup)
-        result_bytes = result.encode("utf-8")
-
     if len(result_bytes) > target_max_bytes:
         sliced = result_bytes[:target_max_bytes].decode("utf-8", errors="ignore")
-        result = str(BeautifulSoup(sliced, HTML_PARSER))
+        result = str(_parse_html(sliced))
 
     return result

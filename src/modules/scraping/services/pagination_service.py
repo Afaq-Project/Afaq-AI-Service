@@ -125,9 +125,12 @@ def _resolve_next_button_href(
     if next_button_href or not selector or not html:
         return next_button_href
     try:
-        from bs4 import BeautifulSoup
+        from bs4 import BeautifulSoup, FeatureNotFound
 
-        soup = BeautifulSoup(html, "html.parser")
+        try:
+            soup = BeautifulSoup(html, "lxml")
+        except FeatureNotFound:
+            soup = BeautifulSoup(html, "html.parser")
         el = soup.select_one(selector)
         if el and el.name == "a" and el.get("href"):
             return str(el["href"])

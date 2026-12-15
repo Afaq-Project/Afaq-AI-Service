@@ -35,6 +35,53 @@ _GRANT_DETAIL_PARAM_NAMES = [
 ]
 
 
+def _build_grant_detail_common_fields(
+    input_dto: GrantDetailCreateInput,
+) -> dict[str, Any]:
+    """Build shared non-relation RawGrantDetail column values from a DTO."""
+    fields: dict[str, Any] = {
+        "source_url": input_dto.source_url,
+        "raw_payload": to_json(input_dto.raw_payload),
+        "template_version": input_dto.template_version,
+        "title_language": input_dto.title_language,
+        "body_language": input_dto.body_language,
+        "language_confidence": input_dto.language_confidence,
+        "link_verification_status": input_dto.link_verification_status,
+        "has_attachment": input_dto.has_attachment,
+        "status": input_dto.status,
+    }
+    if input_dto.opportunity_group_id:
+        fields["opportunity_group_id"] = input_dto.opportunity_group_id
+    if input_dto.image_url is not None:
+        fields["image_url"] = input_dto.image_url
+    if input_dto.final_application_url is not None:
+        fields["final_application_url"] = input_dto.final_application_url
+    if input_dto.is_legitimate_domain is not None:
+        fields["is_legitimate_domain"] = input_dto.is_legitimate_domain
+    if input_dto.attachment_s3_key is not None:
+        fields["attachment_s3_key"] = input_dto.attachment_s3_key
+    if input_dto.attachment_metadata is not None:
+        fields["attachment_metadata"] = to_json(input_dto.attachment_metadata)
+    return fields
+
+
+def _build_grant_detail_batch_rows(
+    details: list[GrantDetailCreateInput],
+) -> list[dict[str, Any]]:
+    """Build flat RawGrantDetail column dicts for create_many batch inserts."""
+    rows: list[dict[str, Any]] = []
+    for item in details:
+        row = _build_grant_detail_common_fields(item)
+        row["operation_id"] = item.operation_id
+        row["source_id"] = item.source_id
+        if item.listing_id:
+            row["listing_id"] = item.listing_id
+        if item.template_id:
+            row["template_id"] = item.template_id
+        rows.append(row)
+    return rows
+
+
 class GrantsRepositoryMixin:
     """Operations for RawListing and RawGrantDetail persistence and DLQ transitions."""
 
@@ -167,6 +214,15 @@ class GrantsRepositoryMixin:
         """Mark listing as details_extracted."""
         return await self.update_listing_status(listing_id, "details_extracted")
 
+    async def mark_listings_extracted_batch(self, listing_ids: list[str]) -> int:
+        """Mark multiple listings as details_extracted in a single query."""
+        if not listing_ids:
+            return 0
+        return await self._db.rawlisting.update_many(
+            where={"id": {"in": listing_ids}},
+            data={"status": "details_extracted"},
+        )
+
     async def record_listing_failure(
         self,
         listing_id: str,
@@ -242,40 +298,55 @@ class GrantsRepositoryMixin:
             merged.update(kwargs)
             input_dto = GrantDetailCreateInput(**merged)
 
-        payload_dict: dict[str, Any] = {
-            "operation": {"connect": {"id": input_dto.operation_id}},
-            "source": {"connect": {"id": input_dto.source_id}},
-            "source_url": input_dto.source_url,
-            "raw_payload": to_json(input_dto.raw_payload),
-            "template_version": input_dto.template_version,
-            "title_language": input_dto.title_language,
-            "body_language": input_dto.body_language,
-            "language_confidence": input_dto.language_confidence,
-            "link_verification_status": input_dto.link_verification_status,
-            "has_attachment": input_dto.has_attachment,
-            "status": input_dto.status,
-        }
+        payload_dict = _build_grant_detail_common_fields(input_dto)
+        payload_dict["operation"] = {"connect": {"id": input_dto.operation_id}}
+        payload_dict["source"] = {"connect": {"id": input_dto.source_id}}
 
         if input_dto.listing_id:
             payload_dict["listing"] = {"connect": {"id": input_dto.listing_id}}
-        if input_dto.opportunity_group_id:
-            payload_dict["opportunity_group_id"] = input_dto.opportunity_group_id
         if input_dto.template_id:
             payload_dict["template"] = {"connect": {"id": input_dto.template_id}}
-        if input_dto.image_url is not None:
-            payload_dict["image_url"] = input_dto.image_url
-        if input_dto.final_application_url is not None:
-            payload_dict["final_application_url"] = input_dto.final_application_url
-        if input_dto.is_legitimate_domain is not None:
-            payload_dict["is_legitimate_domain"] = input_dto.is_legitimate_domain
-        if input_dto.attachment_s3_key is not None:
-            payload_dict["attachment_s3_key"] = input_dto.attachment_s3_key
-        if input_dto.attachment_metadata is not None:
-            payload_dict["attachment_metadata"] = to_json(input_dto.attachment_metadata)
 
         return await self._db.rawgrantdetail.create(
             data=payload_dict  # type: ignore[arg-type]
         )
+
+    async def create_grant_details_batch(
+        self, details: list[GrantDetailCreateInput]
+    ) -> int:
+        """Persist multiple RawGrantDetail rows in a single batch insert."""
+        if not details:
+            return 0
+
+        rows = _build_grant_detail_batch_rows(details)
+        return await self._db.rawgrantdetail.create_many(
+            data=rows,  # type: ignore[arg-type]
+        )
+
+    async def persist_grant_details_batch(
+        self,
+        details: list[GrantDetailCreateInput],
+        listing_ids: list[str],
+    ) -> int:
+        """Atomically persist RawGrantDetail rows and mark source listings extracted."""
+        if not details and not listing_ids:
+            return 0
+
+        rows = _build_grant_detail_batch_rows(details)
+        async with self._db.tx() as tx:
+            inserted = (
+                await tx.rawgrantdetail.create_many(
+                    data=rows,  # type: ignore[arg-type]
+                )
+                if rows
+                else 0
+            )
+            if listing_ids:
+                await tx.rawlisting.update_many(
+                    where={"id": {"in": listing_ids}},
+                    data={"status": "details_extracted"},
+                )
+        return inserted
 
     async def upsert_grant_detail(
         self,
@@ -342,6 +413,19 @@ class GrantsRepositoryMixin:
             where={
                 "source_id": source_id,
                 "source_url": source_url,
+            }
+        )
+
+    async def get_grant_details_by_source_urls(
+        self, source_id: str, source_urls: list[str]
+    ) -> list[RawGrantDetail]:
+        """Retrieve RawGrantDetail rows for a source matching any URL in source_urls."""
+        if not source_urls:
+            return []
+        return await self._db.rawgrantdetail.find_many(
+            where={
+                "source_id": source_id,
+                "source_url": {"in": source_urls},
             }
         )
 

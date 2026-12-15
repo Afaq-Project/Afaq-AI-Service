@@ -251,6 +251,12 @@ class ScraperService:
             offset=offset,
         )
 
+    async def close(self) -> None:
+        """Close shared crawler HTTP/browser pool resources."""
+        close_fn = getattr(self._crawler_service, "close", None)
+        if callable(close_fn):
+            await close_fn()
+
 
 __all__ = [
     "ScraperService",

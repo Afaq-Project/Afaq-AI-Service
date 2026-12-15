@@ -1,4 +1,9 @@
+from unittest.mock import patch
+
+import py3langid
+
 from src.modules.scraping.services.language_classifier_service import (
+    MAX_CLASSIFY_CHARS,
     UNDETERMINED_LANGUAGE,
     LanguageClassifierService,
     OpportunityLanguageResult,
@@ -134,3 +139,56 @@ def test_classify_opportunity_fallback_to_title():
     assert result.body_language == UNDETERMINED_LANGUAGE
     assert result.overall_language == "ar"
     assert result.is_low_confidence is False
+
+
+def test_classify_opportunity_short_english_title_and_bilingual_script():
+    """Short English titles inherit decisive English body; distinct scripts stay independent."""
+    service = LanguageClassifierService()
+    en_body = (
+        "This fully funded graduate fellowship covers full tuition fees, "
+        "monthly living expenses, health insurance, and research travel grants."
+    )
+
+    for short_title in ("STEM Award", "DAAD Grant 2026", "PhD Track"):
+        en_res = service.classify_opportunity(title=short_title, description=en_body)
+        assert en_res.title_language == "en"
+        assert en_res.body_language == "en"
+        assert en_res.overall_language == "en"
+
+    bilingual_res = service.classify_opportunity(
+        title="منحة دراسية",
+        description=en_body,
+    )
+    assert bilingual_res.title_language == "ar"
+    assert bilingual_res.body_language == "en"
+    assert bilingual_res.overall_language == "en"
+
+
+def test_classify_text_slices_to_max_classify_chars():
+    """Verifies MAX_CLASSIFY_CHARS == 500 caps the text sample passed to py3langid.rank."""
+    assert MAX_CLASSIFY_CHARS == 500
+    service = LanguageClassifierService()
+    long_text = (
+        "The Rhodes Scholarship is a fully funded postgraduate award enabling "
+        "talented young people from around the world to study at the University of Oxford. "
+    ) * 6
+    assert len(long_text) > MAX_CLASSIFY_CHARS
+
+    seen_samples: list[str] = []
+    orig_rank = py3langid.rank
+
+    def spy_rank(sample: str):
+        seen_samples.append(sample)
+        return orig_rank(sample)
+
+    with patch(
+        "src.modules.scraping.services.language_classifier_service.py3langid.rank",
+        side_effect=spy_rank,
+    ):
+        lang, conf = service.classify_text(long_text)
+
+    assert lang == "en"
+    assert conf >= 0.50
+    assert len(seen_samples) == 1
+    assert len(seen_samples[0]) <= MAX_CLASSIFY_CHARS
+    assert not seen_samples[0].endswith(" ")

@@ -116,6 +116,8 @@ model ScrapeOperation {
   raw_listings      RawListing[]
   raw_grant_details RawGrantDetail[]
 
+  @@index([status, started_at])
+  @@index([started_at])
   @@map("scrape_operations")
 }
 
@@ -151,6 +153,9 @@ model RawListing {
   @@unique([source_id, discovered_url], name: "unique_source_discovered_url")
   @@index([operation_id])
   @@index([source_id, status])
+  @@index([source_id, status, page_number])
+  @@index([status, scraped_at])
+  @@index([retry_count, scraped_at])
   @@index([root_listing_id])
   @@map("raw_listings")
 }
@@ -194,6 +199,10 @@ model RawGrantDetail {
 
   @@index([opportunity_group_id])
   @@index([source_id, status])
+  @@index([source_id, source_url])
+  @@index([listing_id])
+  @@index([status, scraped_at])
+  @@index([retry_count, scraped_at])
   @@index([operation_id])
   @@map("raw_grant_details")
 }

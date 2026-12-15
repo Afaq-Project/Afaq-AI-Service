@@ -33,11 +33,16 @@ class Settings(BaseSettings):
     ai_history_limit: int = 20
     ai_refusal_fallbacks: bool = True
 
-    # Crawling & Browser settings (Ultra-low memory container constraints)
-    crawler_max_concurrent_crawls: int = 1
+    # Crawling & Browser settings (Bounded concurrency & HTTP-first constraints)
+    crawler_max_concurrent_crawls: int = 8
+    crawler_max_concurrent_browser_pages: int = 2
+    crawler_max_concurrent_sources: int = 4
     crawler_page_timeout_sec: int = 30
     crawler_max_operation_timeout_sec: int = 1200
     crawler_default_rate_limit_delay_sec: float = 1.0
+    crawler_browser_recycle_pages: int = 250
+    crawler_http_first_enabled: bool = True
+    crawler_renderer_process_limit: int = 2
 
     # S3 Storage settings for document & application attachments
     s3_attachments_bucket: str = "afaq-attachments"
