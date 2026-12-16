@@ -6,10 +6,10 @@ import re
 from typing import Any
 
 import soupsieve
+from prisma import Json
 from prisma.models import ScrapingTemplate
 from pydantic import BaseModel, ConfigDict
 
-from prisma import Json
 from src.modules.core.database.repositories.scraping_repository import (
     ScrapingRepository,
 )

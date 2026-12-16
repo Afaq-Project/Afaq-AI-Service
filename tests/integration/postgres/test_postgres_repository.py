@@ -11,6 +11,7 @@ from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from prisma import Prisma
 from prisma.errors import PrismaError, UniqueViolationError
 from prisma.models import (
     ScrapeOperation,
@@ -18,7 +19,6 @@ from prisma.models import (
     SourceConfig,
 )
 
-from prisma import Prisma
 from src.modules.core.database.repositories.scraping_repository import (
     GrantDetailCreateInput,
     ScrapingRepository,

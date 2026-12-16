@@ -4,9 +4,8 @@ import logging
 from datetime import UTC, datetime
 from typing import Any
 
-from prisma.models import RawGrantDetail, RawListing
-
 from prisma import Prisma
+from prisma.models import RawGrantDetail, RawListing
 
 from .dto import GrantDetailCreateInput, to_json
 
