@@ -1,0 +1,191 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://afaq.internal/specs/003-data-cleaning-pipeline/raw_opportunity_payload_v1.0.schema.json",
+  "title": "RawOpportunityPayloadV1",
+  "description": "Strict input contract emitted by Afaq-AI-Service scraping producer (src/modules/scraping/extraction_contract.py::RawOpportunityPayload) and validated by PayloadClassifierService in Phase 2. Max payload size: 5 MB (5,242,880 bytes); max JSON depth: 10; max individual text field length: 200,000 characters. final_application_url and link_verification_status are columns of raw_grant_details, NOT RawOpportunityPayload fields (not properties of this schema); final_application_url is accepted as application_url only when link_verification_status is \"valid\".",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "source_url"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1.0",
+      "default": "1.0",
+      "description": "Explicit scraping contract version. Must be emitted by producer; never inferred during cleaning."
+    },
+    "title": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null,
+      "maxLength": 200000,
+      "description": "Raw opportunity title. Missing/blank or <= 2 chars after trim classifies record as INCOMPLETE (requires human review)."
+    },
+    "description": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null,
+      "maxLength": 200000,
+      "description": "Core grant/opportunity content. Missing/blank or <= 2 chars after trim classifies record as INVALID (ERR_CLEANING_CORE_CONTENT_INVALID)."
+    },
+    "provider_institution_name": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null,
+      "maxLength": 200000,
+      "description": "Raw name of the providing institution/organization. Missing/blank or <= 2 chars after trim classifies record as INVALID (ERR_CLEANING_CORE_CONTENT_INVALID)."
+    },
+    "opportunity_type_raw": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null,
+      "maxLength": 200000,
+      "description": "Raw opportunity type label to be matched conservatively against opportunity_types."
+    },
+    "eligibility_text": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null,
+      "maxLength": 200000,
+      "description": "Descriptive eligibility criteria text."
+    },
+    "application_url_candidate": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null,
+      "maxLength": 200000,
+      "description": "Candidate application URL extracted by scraper. The candidate alone is not accepted for publication; verified link metadata is stored in raw_grant_details columns (final_application_url, link_verification_status)."
+    },
+    "source_url": {
+      "type": "string",
+      "minLength": 1,
+      "format": "uri",
+      "maxLength": 200000,
+      "description": "Canonical URL of the opportunity on the source portal. Missing/empty value triggers ERR_CLEANING_MISSING_SOURCE_URL (INVALID)."
+    },
+    "funding_amount_raw": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null,
+      "maxLength": 200000,
+      "description": "Raw funding amount. Empty or whitespace-only values are treated as absent (FR-2.3)."
+    },
+    "funding_currency_raw": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null,
+      "maxLength": 200000,
+      "description": "Raw currency name, symbol, or ISO 4217 code."
+    },
+    "funding_description": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null,
+      "maxLength": 200000,
+      "description": "Free-text funding details preserved when structured parsing is ambiguous."
+    },
+    "deadline_raw": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null,
+      "maxLength": 200000,
+      "description": "Raw deadline string; converted to UTC ISO 8601 only when calendar and timezone are unambiguous."
+    },
+    "is_remote": {
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "default": null,
+      "description": "Raw indicator for remote eligibility."
+    },
+    "eligible_countries": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "maxLength": 200000
+      },
+      "default": [],
+      "description": "Raw list of eligible country names/aliases (matched to countries via opportunity_countries)."
+    },
+    "study_locations": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "maxLength": 200000
+      },
+      "default": [],
+      "description": "Raw list of host/study city names (matched to cities via opportunity_cities)."
+    },
+    "education_levels": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "maxLength": 200000
+      },
+      "default": [],
+      "description": "Raw list of target education levels (matched to education_levels via opportunity_education_levels)."
+    },
+    "majors": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "maxLength": 200000
+      },
+      "default": [],
+      "description": "Raw list of target majors/disciplines (matched to majors via opportunity_majors)."
+    },
+    "special_statuses": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "maxLength": 200000
+      },
+      "default": [],
+      "description": "Raw list of special eligibility statuses (matched conservatively against special_statuses via opportunity_special_statuses)."
+    }
+  },
+  "x-source-model": "src/modules/scraping/extraction_contract.py::RawOpportunityPayload",
+  "x-raw-grant-details-columns": {
+    "final_application_url": {
+      "type": "string|null",
+      "description": "Column of raw_grant_details, NOT a RawOpportunityPayload field. Accepted as application_url only when link_verification_status is \"valid\"."
+    },
+    "link_verification_status": {
+      "type": "string",
+      "enum": [
+        "valid",
+        "invalid",
+        "unverified"
+      ],
+      "description": "Column of raw_grant_details, NOT a RawOpportunityPayload field; not part of raw_payload."
+    }
+  },
+  "x-constraints": {
+    "maxPayloadBytes": 5242880,
+    "maxJsonDepth": 10,
+    "maxTextFieldLength": 200000
+  }
+}

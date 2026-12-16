@@ -49,6 +49,9 @@ secrets.yaml
 # --------------------------------------------
 .pytest_cache/
 .coverage
+coverage.xml
+.scannerwork/
+backups/
 htmlcov/
 .mypy_cache/
 .ruff_cache/
@@ -61,5 +64,14 @@ htmlcov/
 *.sqlite
 *.sqlite3
 
+# --------------------------------------------
+# Architecture analysis & caching tools
+# --------------------------------------------
+.codeatlas/
+.enola/
+.archmap/
+**/.archmap/
+
 .agent/
 scripts/scratch/test_scraper.py
+.omg/
