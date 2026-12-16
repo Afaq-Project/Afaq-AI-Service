@@ -19,9 +19,7 @@ def _base(**overrides):
 
 
 def test_legacy_catalog_true_infers_catalog() -> None:
-    out = PlatformDiscoveryOutput.model_validate(
-        _base(is_catalog_page=True)
-    )
+    out = PlatformDiscoveryOutput.model_validate(_base(is_catalog_page=True))
     assert out.page_role == "catalog"
     assert out.is_catalog_page is True
 
@@ -80,7 +78,5 @@ def test_invalid_role_rejected() -> None:
 
 
 def test_validation_alias_entry_page_type() -> None:
-    out = PlatformDiscoveryOutput.model_validate(
-        _base(entry_page_type="catalog")
-    )
+    out = PlatformDiscoveryOutput.model_validate(_base(entry_page_type="catalog"))
     assert out.page_role == "catalog"

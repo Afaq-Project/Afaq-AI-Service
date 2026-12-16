@@ -279,7 +279,7 @@ class DocumentIngestionService:
         redirect_hops = 0
         max_redirect_hops = 5
         # [OMA-W004-FIX-CYCLE-2] Canonicalize current URL before circular redirect comparison
-        canonical_current = LinkValidatorService.normalize_url(current_url)
+        canonical_current = LinkValidatorService.normalize_url(current_url)  # type: ignore[attr-defined]
         visited: set[str] = {canonical_current}
 
         while True:
@@ -337,7 +337,7 @@ class DocumentIngestionService:
                         )
                     redirect_url = urllib.parse.urljoin(current_url, location).strip()
                     # [OMA-W004-FIX-CYCLE-2] Check canonicalized redirect URL against visited set
-                    canonical_redirect = LinkValidatorService.normalize_url(
+                    canonical_redirect = LinkValidatorService.normalize_url(  # type: ignore[attr-defined]
                         redirect_url
                     )
                     if canonical_redirect in visited:

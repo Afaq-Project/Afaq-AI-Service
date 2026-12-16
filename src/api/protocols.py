@@ -301,12 +301,12 @@ async def get_document_ingestion_service() -> DocumentIngestionService:
 async def get_template_engine_service() -> TemplateEngineService:
     """Dependency providing TemplateEngineService instance."""
     try:
-        from src.modules.core.database.repositories.scraping_repository import (
-            ScrapingRepository,
+        from src.modules.core.database.scraping_provider import (
+            create_scraping_repository,
         )
         from src.modules.infrastructure.llm.providers import get_structured_client
 
-        _repo = ScrapingRepository()
+        _repo = create_scraping_repository()
         _llm = get_structured_client()
     except Exception:
         _repo = None

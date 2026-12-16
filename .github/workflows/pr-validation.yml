@@ -109,6 +109,7 @@ jobs:
         run: |
           npm ci
           npm run db:migrate:deploy
+          npm run db:seed:ref
 
       - name: Generate Prisma Client
         run: ./scripts/generate_prisma_client.sh

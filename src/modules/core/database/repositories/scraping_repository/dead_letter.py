@@ -30,14 +30,16 @@ class DeadLetterRepositoryMixin:
                     {"retry_count": {"gte": 3}},
                 ]
             }
-            items = await self._db.rawgrantdetail.find_many(
-                where=where,
+            detail_items = await self._db.rawgrantdetail.find_many(
+                where=where,  # type: ignore[arg-type]
                 take=limit,
                 skip=offset,
                 order={"scraped_at": "desc"},
             )
-            total_count = await self._db.rawgrantdetail.count(where=where)
-            return items, total_count
+            total_count = await self._db.rawgrantdetail.count(  # type: ignore[call-overload]
+                where=where
+            )
+            return detail_items, total_count
 
         # Default: listings
         where_listings: dict[str, Any] = {
@@ -46,11 +48,13 @@ class DeadLetterRepositoryMixin:
                 {"retry_count": {"gte": 3}},
             ]
         }
-        items = await self._db.rawlisting.find_many(
-            where=where_listings,
+        listing_items = await self._db.rawlisting.find_many(
+            where=where_listings,  # type: ignore[arg-type]
             take=limit,
             skip=offset,
             order={"scraped_at": "desc"},
         )
-        total_count = await self._db.rawlisting.count(where=where_listings)
-        return items, total_count
+        total_count = await self._db.rawlisting.count(  # type: ignore[call-overload]
+            where=where_listings
+        )
+        return listing_items, total_count

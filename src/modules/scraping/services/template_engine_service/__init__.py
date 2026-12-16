@@ -112,6 +112,8 @@ class TemplateEngineService:
             if (now - cached_at) < self._template_cache_ttl_seconds:
                 return cached_templates
 
+        if self._repository is None:
+            return []
         templates = await self._repository.get_templates_for_source(source_id, level)
         self._template_cache[cache_key] = (now, list(templates))
         return templates
@@ -200,6 +202,8 @@ class TemplateEngineService:
         )
         if not getattr(validation, "is_valid", False):
             return None
+        if self._repository is None:
+            return None
         try:
             created = await self._repository.create_template(
                 source_id=source_id,
@@ -239,40 +243,42 @@ class TemplateEngineService:
             deadline_selector: str | None = None
             application_link_selector: str | None = None
 
+        if self._llm_client is None:
+            return None
         try:
             skeleton = skeletonize_dom(html)
             prompt = package_untrusted_prompt(
                 skeleton, user_instruction="Generate extraction selectors."
             )
             if level == 1:
-                completion = await self._llm_client.generate(
+                l1_completion = await self._llm_client.generate(
                     system="Generate CSS selectors for catalog cards.",
                     prompt=prompt,
                     output_type=L1Out,
                 )
-                out = completion.output
+                out_l1 = l1_completion.output
                 return {
                     "schema_name": "catalog_l1",
                     "selectors": {
-                        "card_container": out.card_container_selector,
-                        "card_title": out.card_title_selector,
-                        "card_link": out.card_link_selector,
+                        "card_container": out_l1.card_container_selector,
+                        "card_title": out_l1.card_title_selector,
+                        "card_link": out_l1.card_link_selector,
                     },
                 }
-            completion = await self._llm_client.generate(
+            l2_completion = await self._llm_client.generate(
                 system="Generate CSS selectors for detail fields.",
                 prompt=prompt,
                 output_type=L2Out,
             )
-            out = completion.output
+            out_l2 = l2_completion.output
             selectors = {
-                "title": out.title_selector,
-                "content": out.content_selector,
+                "title": out_l2.title_selector,
+                "content": out_l2.content_selector,
             }
-            if out.deadline_selector:
-                selectors["deadline_raw"] = out.deadline_selector
-            if out.application_link_selector:
-                selectors["application_link"] = out.application_link_selector
+            if out_l2.deadline_selector:
+                selectors["deadline_raw"] = out_l2.deadline_selector
+            if out_l2.application_link_selector:
+                selectors["application_link"] = out_l2.application_link_selector
             return {"schema_name": "detail_l2", "selectors": selectors}
         except Exception as exc:
             logger.warning("Schema synthesis failed: %s", exc)

@@ -54,6 +54,7 @@ from src.modules.security.exceptions import (
     MaliciousFileTypeError,
     ZipBombDetectedError,
 )
+from src.modules.security.models import ValidatedUrl
 from src.modules.security.services.link_validator_service import (
     LinkValidatorService,
 )
@@ -1234,13 +1235,27 @@ class TestFailureCleanupOnUnexpectedExceptions:
             source.id,
             {"domain": "portal.example.edu", "is_locked": False},
         )
+        await scraping_repo.create_template(
+            source_id=source.id,
+            level=1,
+            layout_signature="portal_catalog_v1",
+            template_schema={
+                "schema_name": "portal_catalog_v1",
+                "selectors": {
+                    "card_container": "div.card",
+                    "card_title": "a",
+                    "card_link": "a",
+                },
+            },
+            schema_type="CSS",
+        )
 
         mock_crawler = MagicMock(spec=CrawlerService)
         mock_crawler.crawl_page = AsyncMock(
             return_value=CrawlResult(
                 url="https://portal.example.edu/catalog",
                 canonical_url="https://portal.example.edu/catalog",
-                html="<html><body><a href='https://portal.example.edu/g1'>Grant</a></body></html>",
+                html="<html><body><div class='card'><a href='https://portal.example.edu/g1'>Grant</a></div></body></html>",
                 status_code=200,
             )
         )
@@ -1269,12 +1284,33 @@ class TestFailureCleanupOnUnexpectedExceptions:
 
         op, _, _, _ = await coordinator.prepare_scrape_operation(source_ids=[source.id])
 
+        mock_validated_card = ValidatedUrl(
+            original_url="https://portal.example.edu/g1",
+            canonical_url="https://portal.example.edu/g1",
+            scheme="https",
+            resolved_ip="93.184.216.34",
+            host="portal.example.edu",
+            port=443,
+            is_https=True,
+            dns_pinned_rule="--host-resolver-rules=MAP portal.example.edu 93.184.216.34",
+        )
+
         # Patch create_listings_batch to simulate database integrity / driver crash
-        with patch.object(
-            scraping_repo,
-            "create_listings_batch",
-            new_callable=AsyncMock,
-            side_effect=RuntimeError("Database write error during listing bulk save"),
+        with (
+            patch.object(
+                LinkValidatorService,
+                "validate_url",
+                new_callable=AsyncMock,
+                return_value=mock_validated_card,
+            ),
+            patch.object(
+                scraping_repo,
+                "create_listings_batch",
+                new_callable=AsyncMock,
+                side_effect=RuntimeError(
+                    "Database write error during listing bulk save"
+                ),
+            ),
         ):
             res_op = await coordinator.run_scrape_operation(op.id, [source.id])
 

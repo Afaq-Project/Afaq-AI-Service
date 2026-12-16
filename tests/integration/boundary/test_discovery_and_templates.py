@@ -229,6 +229,7 @@ class TestValidControlledPortalOnboarding:
                         domain="scholarships.oxford-academy.edu",
                         site_description="Postgraduate fellowships and academic research grants.",
                         supported_languages=["en"],
+                        page_role="catalog",
                         is_catalog_page=True,
                         representative_detail_url="/grants/stem-fellowship-2026",
                         pagination_type="url_param",
@@ -294,45 +295,20 @@ class TestValidControlledPortalOnboarding:
         assert persisted_config is not None
         assert persisted_config.domain == "scholarships.oxford-academy.edu"
         assert persisted_config.pagination_type == "url_param"
-        assert persisted_config.pagination_config == {"param": "page", "step": 1}
+        assert persisted_config.pagination_config == {
+            "param": "page",
+            "step": 1,
+            "catalog_navigation": {},
+        }
         assert persisted_config.rate_limit_delay_sec == 2.5
         assert persisted_config.robots_txt_sitemaps == [
             "https://scholarships.oxford-academy.edu/sitemap.xml"
         ]
         assert persisted_config.supported_languages == ["en"]
 
-        # 3. Verify Generated Templates persistence (Level 1 Catalog and Level 2 Detail)
+        # 3. Template synthesis is deferred to runtime TemplateEngine phases
         templates = await scraping_repo.get_templates_for_source(source_id)
-        assert len(templates) == 2
-
-        l1_template = next((t for t in templates if t.level == 1), None)
-        assert l1_template is not None
-        assert l1_template.schema_type == "CSS"
-        assert "card_container" in l1_template.template_schema["selectors"]
-        assert (
-            l1_template.template_schema["selectors"]["card_container"] == ".grant-card"
-        )
-        assert (
-            l1_template.template_schema["selectors"]["card_title"] == "h3.grant-title"
-        )
-
-        l2_template = next((t for t in templates if t.level == 2), None)
-        assert l2_template is not None
-        assert l2_template.schema_type == "CSS"
-        assert (
-            l2_template.template_schema["selectors"]["title"] == "h1.scholarship-title"
-        )
-        assert (
-            l2_template.template_schema["selectors"]["content"] == "div.program-details"
-        )
-        assert (
-            l2_template.template_schema["selectors"]["deadline"]
-            == "span.application-deadline"
-        )
-        assert (
-            l2_template.template_schema["selectors"]["application_link"]
-            == "a.apply-button"
-        )
+        assert templates == []
 
 
 # ===========================================================================
@@ -400,6 +376,7 @@ class TestIrrelevantPortalRejectionWithoutWrites:
                     domain="mega-deals-superstore.com",
                     site_description="Online retail store selling electronics.",
                     supported_languages=["en"],
+                    page_role="homepage",
                     is_catalog_page=False,
                 ),
                 model="mock-llm-boundary",
@@ -468,6 +445,7 @@ class TestIrrelevantPortalRejectionWithoutWrites:
                     site_name="Crypto Casino Bonus",
                     domain="crypto-casino-bonus.io",
                     supported_languages=["en"],
+                    page_role="homepage",
                     is_catalog_page=False,
                 ),
                 model="mock-llm-boundary",

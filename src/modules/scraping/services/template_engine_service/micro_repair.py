@@ -103,10 +103,14 @@ def extract_dom_snippet(html: str, degraded_field: str, max_chars: int = 1500) -
         candidates = []
         field_clean = degraded_field.lower().replace("_", "")
         for tag in soup.find_all(True):
+            raw_cls = tag.get("class")
             class_str = (
-                "".join(tag.get("class", [])).lower() if tag.get("class") else ""
+                "".join(str(c) for c in raw_cls).lower()
+                if isinstance(raw_cls, list)
+                else (raw_cls.lower() if isinstance(raw_cls, str) else "")
             )
-            id_str = tag.get("id", "").lower()
+            raw_id = tag.get("id")
+            id_str = raw_id.lower() if isinstance(raw_id, str) else ""
             if field_clean in class_str or field_clean in id_str:
                 candidates.append(tag)
 
@@ -295,7 +299,7 @@ async def repair_field_with_llm(
         return persisted
 
     try:
-        template.template_schema = candidate_schema
+        template.template_schema = candidate_schema  # type: ignore[assignment]
     except Exception:
         pass
 

@@ -5,7 +5,7 @@ import time
 from typing import Any
 
 import bs4
-import cssselect2.parser
+import cssselect2.parser  # type: ignore[import-untyped]
 import soupsieve
 
 from src.modules.security.exceptions import (

@@ -7,7 +7,7 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Any
 
-import py3langid
+import py3langid  # type: ignore[import-untyped]
 
 logger = logging.getLogger(__name__)
 

@@ -589,7 +589,9 @@ async def test_onboarding_homepage_entry_persists_catalog_navigation_no_template
     mock_crawler: CrawlerService,
 ) -> None:
     entry_url = "https://portal.example.edu"
-    homepage_html = "<html><body><h1>Welcome</h1><a href='/programs'>Programs</a></body></html>"
+    homepage_html = (
+        "<html><body><h1>Welcome</h1><a href='/programs'>Programs</a></body></html>"
+    )
 
     mock_crawler.crawl_page = AsyncMock(
         return_value=CrawlResult(
@@ -657,10 +659,10 @@ async def test_onboarding_homepage_entry_persists_catalog_navigation_no_template
     # catalog_navigation persisted
     saved_config = await scraping_repo.get_source_config(source_id)
     assert saved_config is not None
-    assert (
-        saved_config.pagination_config.get("catalog_navigation")
-        == {"type": "url", "href": "/programs"}
-    )
+    assert saved_config.pagination_config.get("catalog_navigation") == {
+        "type": "url",
+        "href": "/programs",
+    }
 
 
 @pytest.mark.asyncio
@@ -738,7 +740,4 @@ async def test_onboarding_direct_catalog_entry_persists_catalog_navigation_no_te
 
     saved_config = await scraping_repo.get_source_config(source_id)
     assert saved_config is not None
-    assert (
-        saved_config.pagination_config.get("catalog_navigation")
-        == {"type": "none"}
-    )
+    assert saved_config.pagination_config.get("catalog_navigation") == {"type": "none"}

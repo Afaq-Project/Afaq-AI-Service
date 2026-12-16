@@ -239,7 +239,7 @@ class GrantsRepositoryMixin:
             "failed_permanently" if new_retry_count >= max_retries else "failed"
         )
 
-        current_errors = listing.extraction_errors or {}
+        current_errors: dict[str, Any] = listing.extraction_errors or {}  # type: ignore[assignment]
         if not isinstance(current_errors, dict):
             current_errors = {}
         error_list = current_errors.get("attempts", [])
@@ -385,10 +385,12 @@ class GrantsRepositoryMixin:
                 update_payload[key] = val
 
         if existing:
-            return await self._db.rawgrantdetail.update(
+            updated = await self._db.rawgrantdetail.update(
                 where={"id": existing.id},
                 data=update_payload,  # type: ignore[arg-type]
             )
+            if updated is not None:
+                return updated
 
         create_payload = dict(update_payload)
         create_payload["source_id"] = source_id
@@ -479,7 +481,7 @@ class GrantsRepositoryMixin:
             where["source_url"] = source_url
 
         records = await self._db.rawgrantdetail.find_many(
-            where=where,
+            where=where,  # type: ignore[arg-type]
             take=10,
             order={"scraped_at": "desc"},
         )
@@ -538,7 +540,7 @@ class GrantsRepositoryMixin:
             "failed_permanently" if new_retry_count >= max_retries else "failed"
         )
 
-        current_errors = detail.extraction_errors or {}
+        current_errors: dict[str, Any] = detail.extraction_errors or {}  # type: ignore[assignment]
         if not isinstance(current_errors, dict):
             current_errors = {}
         error_list = current_errors.get("attempts", [])

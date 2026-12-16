@@ -72,7 +72,7 @@ def _validate_uuid(
     try:
         uuid.UUID(val)
     except (ValueError, AttributeError):
-        loc = [location, field_name]
+        loc: list[str | int] = [location, field_name]
         if index is not None:
             loc.append(index)
         raise HTTPException(
@@ -361,7 +361,7 @@ async def abort_operation(
         abort_data = await scraper_service.abort_operation(operation_id)
         return OperationAbortResponse(
             status="success",
-            data=abort_data,
+            data=abort_data,  # type: ignore[arg-type]
             message="Operation aborted.",
         )
     except KeyError:
@@ -405,7 +405,7 @@ async def abort_source(
         abort_data = await scraper_service.abort_source(source_id)
         return SourceAbortResponse(
             status="success",
-            data=abort_data,
+            data=abort_data,  # type: ignore[arg-type]
             message="Source halted.",
         )
     except SourceNotFoundError:

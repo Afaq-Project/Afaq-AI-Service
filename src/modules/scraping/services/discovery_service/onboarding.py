@@ -313,7 +313,7 @@ class DiscoveryService:
                 if card_el:
                     a_tag = card_el.find("a", href=True)
                     if a_tag and a_tag.get("href"):
-                        detail_url_candidate = a_tag["href"]
+                        detail_url_candidate = str(a_tag["href"])
             except Exception:
                 pass
 
@@ -485,19 +485,20 @@ class DiscoveryService:
                 logger.warning("Failed to validate or create Level 1 template: %s", exc)
 
         if detail_discovery and detail_discovery.title_selector:
-            l2_schema = {
-                "schema_name": f"{effective_domain}_detail_l2",
-                "selectors": {
-                    "title": detail_discovery.title_selector,
-                    "content": detail_discovery.content_selector or "article",
-                },
+            l2_selectors: dict[str, str] = {
+                "title": detail_discovery.title_selector,
+                "content": detail_discovery.content_selector or "article",
             }
             if detail_discovery.deadline_selector:
-                l2_schema["selectors"]["deadline"] = detail_discovery.deadline_selector
+                l2_selectors["deadline"] = detail_discovery.deadline_selector
             if detail_discovery.application_link_selector:
-                l2_schema["selectors"][
-                    "application_link"
-                ] = detail_discovery.application_link_selector
+                l2_selectors["application_link"] = (
+                    detail_discovery.application_link_selector
+                )
+            l2_schema: dict[str, Any] = {
+                "schema_name": f"{effective_domain}_detail_l2",
+                "selectors": l2_selectors,
+            }
 
             try:
                 val_l2 = await SchemaValidatorService.validate_template_schema(

@@ -118,15 +118,14 @@ def extract_cards_from_html(
         containers = parsed_soup.find_all("a", href=True)
 
     for container in containers:
-        if container.name == "a":
-            anchor = container
-        else:
-            anchor = container.find("a", href=True)
+        anchor: Any = (
+            container if container.name == "a" else container.find("a", href=True)
+        )
 
         if not anchor:
             continue
 
-        href = anchor.get("href", "").strip()
+        href = str(anchor.get("href") or "").strip()
         if not href or href.startswith("#") or href.startswith("javascript:"):
             continue
 
@@ -186,7 +185,7 @@ async def crawl_catalog_phase(
     if not start_url:
         return 0
 
-    nav = {}
+    nav: dict[str, Any] = {}
     if config is not None:
         pc = getattr(config, "pagination_config", None)
         if isinstance(pc, dict):

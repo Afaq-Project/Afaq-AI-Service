@@ -1062,9 +1062,13 @@ class CrawlerService:
 
         matched_elements = soup.select(selector_query)
         for el in matched_elements:
-            classes = el.get("class", [])
-            if isinstance(classes, str):
-                classes = classes.split()
+            raw_classes = el.get("class")
+            if isinstance(raw_classes, str):
+                classes: list[str] = raw_classes.split()
+            elif isinstance(raw_classes, list):
+                classes = [str(c) for c in raw_classes]
+            else:
+                classes = []
 
             # Add active and show classes
             for add_cls in ("active", "show", "in"):
@@ -1073,7 +1077,7 @@ class CrawlerService:
 
             # Remove collapse, fade, hidden classes
             classes = [c for c in classes if c not in ("collapse", "fade", "hidden")]
-            el["class"] = classes
+            el["class"] = classes  # type: ignore[assignment]
 
             if el.has_attr("hidden"):
                 del el["hidden"]
@@ -1082,7 +1086,8 @@ class CrawlerService:
                 el["aria-hidden"] = "false"
 
             # Clean inline style
-            style = el.get("style", "")
+            raw_style = el.get("style")
+            style = raw_style if isinstance(raw_style, str) else ""
             if style:
                 style = re.sub(
                     r"display\s*:\s*none\s*;?", "display: block;", style, flags=re.I
@@ -1141,7 +1146,7 @@ class CrawlerService:
         for a_tag in soup.find_all("a", href=True):
             text = a_tag.get_text(strip=True).lower()
             if text in ("next", "next page", "التالي", "الصفحة التالية", "»"):
-                href = a_tag["href"].strip()
+                href = str(a_tag["href"]).strip()
                 if href and href != "#":
                     next_url = urllib.parse.urljoin(current_url, href)
                     if next_url != current_url:

@@ -219,12 +219,10 @@ class PayloadClassifierService:
     def _iter_container_children(node: Any) -> list[Any]:
         """Return immediate dict/list children of a JSON container node."""
         if isinstance(node, dict):
-            values = node.values()
-        elif isinstance(node, list):
-            values = node
-        else:
-            return []
-        return [child for child in values if isinstance(child, (dict, list))]
+            return [child for child in node.values() if isinstance(child, (dict, list))]
+        if isinstance(node, list):
+            return [child for child in node if isinstance(child, (dict, list))]
+        return []
 
     @staticmethod
     def _measure_json_depth(root: dict[str, Any]) -> int:

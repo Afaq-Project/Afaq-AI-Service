@@ -67,7 +67,13 @@ def collapse_repetitive_elements(soup: BeautifulSoup, max_keep: int = 2) -> None
 
         groups: dict[tuple[str, tuple[str, ...]], list[Tag]] = {}
         for c in children:
-            cls_tuple = tuple(sorted(c.get("class", [])))
+            raw_classes = c.get("class")
+            cls_list = (
+                [str(item) for item in raw_classes]
+                if isinstance(raw_classes, list)
+                else ([raw_classes] if isinstance(raw_classes, str) else [])
+            )
+            cls_tuple = tuple(sorted(cls_list))
             sig = (c.name, cls_tuple)
             groups.setdefault(sig, []).append(c)
 

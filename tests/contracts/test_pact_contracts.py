@@ -37,15 +37,11 @@ def _assert_contract_subset(actual, expected, location: str = "response.body") -
         assert isinstance(actual, dict), f"{location} must be an object"
         for key, expected_value in expected.items():
             assert key in actual, f"{location}.{key} is missing"
-            _assert_contract_subset(
-                actual[key], expected_value, f"{location}.{key}"
-            )
+            _assert_contract_subset(actual[key], expected_value, f"{location}.{key}")
     elif isinstance(expected, list):
         assert actual == expected, f"{location} differs from the pact"
     else:
-        assert actual == expected, (
-            f"{location}: expected {expected!r}, got {actual!r}"
-        )
+        assert actual == expected, f"{location}: expected {expected!r}, got {actual!r}"
 
 
 def _operation(status: str = "completed"):
@@ -188,16 +184,19 @@ async def test_provider_matches_all_internal_pact_interactions(client: AsyncClie
             params = request.get("query", {})
             body = request.get("body")
 
-            with patch(
-                "src.api.routes.v1.health.get_client",
-                return_value=SimpleNamespace(
-                    query_raw=AsyncMock(return_value=[{"?column?": 1}])
+            with (
+                patch(
+                    "src.api.routes.v1.health.get_client",
+                    return_value=SimpleNamespace(
+                        query_raw=AsyncMock(return_value=[{"?column?": 1}])
+                    ),
                 ),
-            ), patch.object(
-                LinkValidatorService,
-                "validate_url",
-                new_callable=AsyncMock,
-                return_value=validated_url,
+                patch.object(
+                    LinkValidatorService,
+                    "validate_url",
+                    new_callable=AsyncMock,
+                    return_value=validated_url,
+                ),
             ):
                 response = await client.request(
                     method,

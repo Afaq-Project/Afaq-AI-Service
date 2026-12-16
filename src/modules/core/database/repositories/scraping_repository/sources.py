@@ -67,7 +67,7 @@ class SourcesRepositoryMixin:
 
         return await self._db.sourceconfig.upsert(
             where={"source_id": source_id},
-            data={"create": create_payload, "update": update_payload},  # type: ignore[arg-type]
+            data={"create": create_payload, "update": update_payload},  # type: ignore[arg-type, typeddict-item]
         )
 
     async def get_active_sources(self) -> list[Source]:
@@ -204,7 +204,7 @@ class SourcesRepositoryMixin:
             where["level"] = level
 
         return await self._db.scrapingtemplate.find_many(
-            where=where,
+            where=where,  # type: ignore[arg-type]
             order={"hit_count": "desc"},
         )
 

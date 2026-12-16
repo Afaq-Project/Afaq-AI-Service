@@ -11,7 +11,8 @@ import httpx
 import pytest
 
 from src.main import app
-from src.modules.core.database.prisma_client import connect, disconnect
+from src.modules.core.auth.api_key_auth import clear_cache, hash_key
+from src.modules.core.database.prisma_client import connect, disconnect, get_client
 
 LIVE_SERVER_URL = os.environ.get("TEST_API_URL", "http://127.0.0.1:8000")
 TEST_API_KEY = os.environ.get("TEST_API_KEY", "k6-test-key-secret-12345")
@@ -20,30 +21,55 @@ AUTH_HEADERS = {"X-API-Key": TEST_API_KEY}
 
 @pytest.fixture(autouse=True)
 async def manage_database_connection():
-    """Ensure Prisma client is connected to current test's event loop."""
+    """Ensure Prisma client is connected and the smoke-test API key is seeded."""
     await connect()
-    yield
-    await disconnect()
+    db = get_client()
+    key_hash = hash_key(TEST_API_KEY)
+    existing = await db.apikey.find_unique(where={"key": key_hash})
+    created_key_id: str | None = None
+    if existing is None:
+        created = await db.apikey.create(
+            data={
+                "key": key_hash,
+                "name": "smoke-test-api-key",
+                "is_active": True,
+            }
+        )
+        created_key_id = created.id
+    clear_cache()
+    try:
+        yield
+    finally:
+        clear_cache()
+        if created_key_id is not None:
+            try:
+                await db.apikey.delete(where={"id": created_key_id})
+            except Exception:
+                pass
+        await disconnect()
 
 
 @pytest.fixture
 async def api_client():
     """Returns an async HTTP client configured for live server or in-process ASGI fallback."""
     is_live = False
-    try:
-        async with httpx.AsyncClient(timeout=1.0) as check_client:
-            res = await check_client.get(f"{LIVE_SERVER_URL}/health")
-            if res.status_code == 200:
-                is_live = True
-    except Exception:
-        is_live = False
+    if os.environ.get("TEST_API_URL"):
+        try:
+            async with httpx.AsyncClient(timeout=1.0) as check_client:
+                res = await check_client.get(f"{LIVE_SERVER_URL}/health")
+                if res.status_code == 200 and "database" in res.json():
+                    is_live = True
+        except Exception:
+            is_live = False
 
     if is_live:
         async with httpx.AsyncClient(base_url=LIVE_SERVER_URL, timeout=10.0) as client:
             yield client
     else:
         transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test", timeout=10.0) as client:
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://test", timeout=10.0
+        ) as client:
             yield client
 
 
@@ -60,14 +86,18 @@ async def test_health_check_endpoint(api_client: httpx.AsyncClient):
 @pytest.mark.asyncio
 async def test_unauthenticated_request_rejected(api_client: httpx.AsyncClient):
     """Protected endpoints must reject requests lacking X-API-Key with 401."""
-    response = await api_client.post("/api/v1/security/inspect-url", json={"url": "https://example.edu"})
+    response = await api_client.post(
+        "/api/v1/security/inspect-url", json={"url": "https://example.edu"}
+    )
     assert response.status_code in {401, 403}
 
 
 @pytest.mark.asyncio
 async def test_invalid_api_key_rejected(api_client: httpx.AsyncClient):
     """Protected endpoints must reject requests with invalid X-API-Key."""
-    response = await api_client.get("/api/v1/scrape/operations", headers={"X-API-Key": "invalid-secret-key"})
+    response = await api_client.get(
+        "/api/v1/scrape/operations", headers={"X-API-Key": "invalid-secret-key"}
+    )
     assert response.status_code in {401, 403}
 
 

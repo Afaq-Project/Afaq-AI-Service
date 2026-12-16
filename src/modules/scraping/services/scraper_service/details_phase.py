@@ -240,10 +240,11 @@ def extract_details_from_html(
                 urllib.parse.urljoin(source_url, str(link_tag["href"]))
             )
     for a_tag in parsed_soup.find_all("a", href=True):
+        raw_cls = a_tag.get("class")
         cls_name = (
-            " ".join(a_tag.get("class", []))
-            if isinstance(a_tag.get("class"), list)
-            else str(a_tag.get("class", ""))
+            " ".join(str(c) for c in raw_cls)
+            if isinstance(raw_cls, list)
+            else str(raw_cls or "")
         )
         text = a_tag.get_text(strip=True).lower()
         if "lang" in cls_name.lower() or text in (

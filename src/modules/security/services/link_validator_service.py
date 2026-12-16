@@ -631,7 +631,7 @@ class LinkValidatorService:
 
         verified_ip: str | None = None
         for item in addr_info:
-            ip_str = item[4][0]
+            ip_str = str(item[4][0])
             if cls.is_ip_blocked(ip_str):
                 raise SSRFAttemptBlockedError(
                     f"Blocked SSRF attempt to non-public destination: {ip_str}",

@@ -78,7 +78,7 @@ class OperationsRepositoryMixin:
             where["status"] = status
 
         return await self._db.scrapeoperation.find_many(
-            where=where,
+            where=where,  # type: ignore[arg-type]
             take=limit,
             skip=offset,
             order={"started_at": "desc"},
@@ -89,7 +89,7 @@ class OperationsRepositoryMixin:
         where: dict[str, Any] = {}
         if status is not None:
             where["status"] = status
-        return await self._db.scrapeoperation.count(where=where)
+        return await self._db.scrapeoperation.count(where=where)  # type: ignore[call-overload]
 
     async def update_operation_status(
         self,
@@ -105,7 +105,7 @@ class OperationsRepositoryMixin:
         try:
             return await self._db.scrapeoperation.update(
                 where={"id": operation_id},
-                data=data,
+                data=data,  # type: ignore[arg-type]
             )
         except Exception as exc:
             logger.warning(

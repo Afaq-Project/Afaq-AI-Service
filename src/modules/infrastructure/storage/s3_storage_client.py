@@ -3,9 +3,9 @@ import io
 import logging
 from typing import Any, BinaryIO
 
-import boto3
-from botocore.config import Config
-from botocore.exceptions import ClientError, EndpointConnectionError
+import boto3  # type: ignore[import-untyped]
+from botocore.config import Config  # type: ignore[import-untyped]
+from botocore.exceptions import ClientError, EndpointConnectionError  # type: ignore[import-untyped]
 
 from src.modules.core.config.settings import Settings, get_settings
 
@@ -127,10 +127,9 @@ class S3StorageClient:
                 if metadata:
                     extra_args["Metadata"] = metadata
 
-                if isinstance(file_data, bytes):
-                    body = io.BytesIO(file_data)
-                else:
-                    body = file_data
+                body: BinaryIO = (
+                    io.BytesIO(file_data) if isinstance(file_data, bytes) else file_data
+                )
 
                 self._client.upload_fileobj(
                     Fileobj=body,
