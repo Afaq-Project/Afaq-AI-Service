@@ -4,9 +4,8 @@ import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from prisma.models import ScrapingTemplate, Source, SourceConfig
-
 from prisma import Prisma
+from prisma.models import ScrapingTemplate, Source, SourceConfig
 
 from .dto import to_json
 

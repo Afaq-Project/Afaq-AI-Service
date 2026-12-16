@@ -1,4 +1,8 @@
-"""Idempotent local test database setup and fixture seeder for Feature 3.
+"""Idempotent local test database fixture seeder for Feature 3.
+
+Schema migrations are owned and applied via Afaq-Database-service
+(`npm run db:migrate:deploy`), and seeding should be run as `afaq_migrator`
+or the local test database owner.
 
 Safety guarantee (fail-closed, matching scripts/seed_test_db.py):
 - Refuses to connect unless DATABASE_URL is explicitly set, resolves to
@@ -17,13 +21,10 @@ import os
 import re
 import sys
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 
 import asyncpg
-
-SETUP_SQL_PATH = Path(__file__).with_name("setup_local_cleaning_test_db.sql")
 
 # Deterministic UUIDs distinct from scripts/seed_test_db.py fixtures
 SOURCE_EN_ID = "c3100000-0000-4000-8000-000000000001"
@@ -1082,13 +1083,11 @@ async def _upsert_cleaning_fixtures(conn: asyncpg.Connection) -> None:
         )
 
 
-async def seed(*, skip_schema_setup: bool = False) -> None:
+async def seed() -> None:
+    """Seed Feature 3 reference data and fixtures into an already-migrated *_test DB."""
     dsn, db_name = _validate_seed_environment()
     conn = await asyncpg.connect(dsn)
     try:
-        if not skip_schema_setup:
-            setup_sql = SETUP_SQL_PATH.read_text(encoding="utf-8")
-            await conn.execute(setup_sql)
         async with conn.transaction():
             await _upsert_reference_data(conn)
             await _upsert_cleaning_fixtures(conn)
@@ -1099,20 +1098,19 @@ async def seed(*, skip_schema_setup: bool = False) -> None:
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Set up and seed the isolated local *_test database for Feature 3."
-    )
-    parser.add_argument(
-        "--skip-schema-setup",
-        action="store_true",
-        help="Skip executing scripts/setup_local_cleaning_test_db.sql before seeding.",
+        description=(
+            "Seed the isolated local *_test database for Feature 3 "
+            "(apply migrations via Afaq-Database-service first; run as "
+            "afaq_migrator or the database owner)."
+        )
     )
     return parser.parse_args(argv)
 
 
 if __name__ == "__main__":
-    args = _parse_args()
+    _parse_args()
     try:
-        asyncio.run(seed(skip_schema_setup=args.skip_schema_setup))
+        asyncio.run(seed())
     except SeedConfigurationError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         sys.exit(1)

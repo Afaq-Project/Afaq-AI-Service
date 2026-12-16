@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.12, <4.0"
 resolution-markers = [
     "python_full_version >= '3.15'",
@@ -39,7 +39,6 @@ dev = [
     { name = "archunitpython" },
     { name = "black" },
     { name = "mypy" },
-    { name = "prisma" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
@@ -60,7 +59,7 @@ requires-dist = [
     { name = "langchain-anthropic", specifier = ">=1.0,<2.0" },
     { name = "langchain-google-genai", specifier = ">=2.0,<4.0" },
     { name = "nh3", specifier = ">=0.2.18" },
-    { name = "prisma", specifier = ">=0.15.0,<0.16.0" },
+    { name = "prisma", specifier = "==0.15.0" },
     { name = "py3langid", specifier = ">=0.2.2" },
     { name = "pydantic", specifier = ">=2.10.0,<3.0.0" },
     { name = "pydantic-settings", specifier = ">=2.7.0" },
@@ -74,7 +73,6 @@ dev = [
     { name = "archunitpython", specifier = ">=1.8.1" },
     { name = "black", specifier = ">=24.0.0" },
     { name = "mypy", specifier = ">=1.13.0" },
-    { name = "prisma", specifier = ">=0.15.0,<0.16.0" },
     { name = "pytest", specifier = ">=9.1.1,<10.0.0" },
     { name = "pytest-asyncio", specifier = ">=1.4.0,<2.0.0" },
     { name = "pytest-cov", specifier = ">=7.1.0,<8.0.0" },

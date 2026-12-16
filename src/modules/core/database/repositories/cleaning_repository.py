@@ -8,6 +8,7 @@ import logging
 import os
 import socket
 from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from uuid import UUID
 
 import asyncpg
@@ -141,6 +142,25 @@ def _dedupe_uuids(ids: list[UUID]) -> list[UUID]:
     return list(dict.fromkeys(ids))
 
 
+def _sanitize_asyncpg_dsn(dsn: str) -> str:
+    """Strip Prisma-only query parameters (e.g. schema) before passing to asyncpg."""
+    parsed = urlsplit(dsn)
+    filtered_params = [
+        (key, value)
+        for key, value in parse_qsl(parsed.query, keep_blank_values=True)
+        if key != "schema"
+    ]
+    return urlunsplit(
+        (
+            parsed.scheme,
+            parsed.netloc,
+            parsed.path,
+            urlencode(filtered_params),
+            parsed.fragment,
+        )
+    )
+
+
 class CleaningRepository:
     """Asyncpg-backed PostgreSQL repository for Feature 3 data cleaning."""
 
@@ -171,8 +191,11 @@ class CleaningRepository:
                 message="Database URL is not configured for cleaning repository",
                 phase="CONNECT",
             )
+        sanitized_dsn = _sanitize_asyncpg_dsn(dsn)
         try:
-            self._pool = await asyncpg.create_pool(dsn=dsn, min_size=1, max_size=10)
+            self._pool = await asyncpg.create_pool(
+                dsn=sanitized_dsn, min_size=1, max_size=10
+            )
             self._owns_pool = True
         except Exception as exc:
             raise _translate_db_error(exc, phase="CONNECT") from None

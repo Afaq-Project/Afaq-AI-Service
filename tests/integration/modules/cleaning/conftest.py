@@ -402,6 +402,10 @@ class CleaningIntegrationHarness:
 
             if self.created_source_ids:
                 await conn.execute(
+                    "DELETE FROM raw_grant_details WHERE source_id = ANY($1::uuid[])",
+                    self.created_source_ids,
+                )
+                await conn.execute(
                     "DELETE FROM sources WHERE id = ANY($1::uuid[])",
                     self.created_source_ids,
                 )

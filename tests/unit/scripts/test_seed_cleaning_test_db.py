@@ -1,4 +1,4 @@
-"""Unit tests for Stage 1 T-1.5 test database safety guards and SQL setup."""
+"""Unit tests for Stage 1 T-1.5 test database safety guards and fixture seeding."""
 
 from __future__ import annotations
 
@@ -141,39 +141,6 @@ async def test_seed_fails_closed_before_connecting_to_database(
 
     with pytest.raises(seeder.SeedConfigurationError):
         await seeder.seed()
-
-
-def test_setup_sql_defines_idempotent_ddl_and_key_tables() -> None:
-    sql_text = seeder.SETUP_SQL_PATH.read_text(encoding="utf-8")
-
-    assert "BEGIN;" in sql_text
-    assert "COMMIT;" in sql_text
-    assert "EXCEPTION WHEN duplicate_object THEN NULL;" in sql_text
-    for table_name in (
-        "sources",
-        "scrape_operations",
-        "raw_listings",
-        "raw_grant_details",
-        "opportunity_cleaning_states",
-        "opportunities",
-        "cleaning_results",
-    ):
-        assert f"CREATE TABLE IF NOT EXISTS {table_name}" in sql_text
-
-
-def test_setup_sql_has_fail_closed_test_database_guard_before_begin_and_ddl() -> None:
-    sql_text = seeder.SETUP_SQL_PATH.read_text(encoding="utf-8")
-
-    begin_idx = sql_text.index("BEGIN;")
-    guard_preamble = sql_text[:begin_idx]
-
-    assert "current_database()" in guard_preamble
-    assert "right(lower(v_db_name), 5) IS DISTINCT FROM '_test'" in guard_preamble
-    assert "RAISE EXCEPTION" in guard_preamble
-    assert "ILIKE" not in guard_preamble
-
-    for ddl_keyword in ("CREATE TABLE", "CREATE TYPE", "CREATE INDEX"):
-        assert ddl_keyword not in guard_preamble
 
 
 class _RecordingConnection:

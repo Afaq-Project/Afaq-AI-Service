@@ -2,9 +2,8 @@
 
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict
-
 from prisma import Json
+from pydantic import BaseModel, ConfigDict
 
 
 def to_json(val: Any) -> Any:
