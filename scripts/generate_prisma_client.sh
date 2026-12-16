@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
-# Generate the Python Prisma client from Afaq-Prisma-Clients (or a local schema path).
+# Generate the Python Prisma client from a commit-pinned Afaq-Prisma-Clients schema
+# (verified by SHA-256 digest) or an explicit local schema path.
 
 set -euo pipefail
 
-PRISMA_SCHEMA_REF="${PRISMA_SCHEMA_REF:-py-v1.0.0}"
-SCHEMA_URL="https://raw.githubusercontent.com/Afaq-Project/Afaq-Prisma-Clients/${PRISMA_SCHEMA_REF}/prisma/schema.python.prisma"
+# Pinned to tag py-v1.0.0 in Afaq-Project/Afaq-Prisma-Clients
+DEFAULT_PRISMA_SCHEMA_REF="48340fe8a8db64c70c6d5c3e960c4478890e3a8d"
+DEFAULT_PRISMA_SCHEMA_SHA256="4540a35470653ea32b0d9134263019ed0f29ac25e89e11ea10275a48a234325a"
+
+PRISMA_SCHEMA_REF="${PRISMA_SCHEMA_REF:-${DEFAULT_PRISMA_SCHEMA_REF}}"
+PRISMA_SCHEMA_SHA256="${PRISMA_SCHEMA_SHA256:-${DEFAULT_PRISMA_SCHEMA_SHA256}}"
 TMP_SCHEMA=""
 
 cleanup() {
@@ -21,13 +26,30 @@ if [[ -n "${PRISMA_SCHEMA_PATH:-}" ]]; then
     fi
     SCHEMA_FILE="${PRISMA_SCHEMA_PATH}"
 else
+    if [[ ! "${PRISMA_SCHEMA_REF}" =~ ^[0-9a-f]{40}$ ]]; then
+        echo "ERROR: PRISMA_SCHEMA_REF must be a 40-character lowercase hex commit SHA, got: ${PRISMA_SCHEMA_REF}" >&2
+        exit 1
+    fi
+    if [[ ! "${PRISMA_SCHEMA_SHA256}" =~ ^[0-9a-f]{64}$ ]]; then
+        echo "ERROR: PRISMA_SCHEMA_SHA256 must be a 64-character lowercase hex SHA-256 digest" >&2
+        exit 1
+    fi
+
+    SCHEMA_URL="https://raw.githubusercontent.com/Afaq-Project/Afaq-Prisma-Clients/${PRISMA_SCHEMA_REF}/prisma/schema.python.prisma"
     TMP_SCHEMA="$(mktemp /tmp/schema.python.XXXXXX.prisma)"
+
     if command -v curl >/dev/null 2>&1; then
         curl -fsSL "${SCHEMA_URL}" -o "${TMP_SCHEMA}"
     else
         uv run python -c "import sys, urllib.request; urllib.request.urlretrieve(sys.argv[1], sys.argv[2])" \
             "${SCHEMA_URL}" "${TMP_SCHEMA}"
     fi
+
+    if ! printf '%s  %s\n' "${PRISMA_SCHEMA_SHA256}" "${TMP_SCHEMA}" | sha256sum -c - >/dev/null; then
+        echo "ERROR: SHA-256 verification failed for ${SCHEMA_URL}" >&2
+        exit 1
+    fi
+
     SCHEMA_FILE="${TMP_SCHEMA}"
 fi
 

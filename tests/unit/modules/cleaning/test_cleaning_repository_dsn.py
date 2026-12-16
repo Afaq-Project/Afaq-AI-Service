@@ -36,9 +36,21 @@ from src.modules.core.database.repositories.cleaning_repository import (
             "postgresql://user:pass@localhost:5432/afaq_db",
             "postgresql://user:pass@localhost:5432/afaq_db",
         ),
+        (
+            "postgresql://user:pass@localhost:5432/afaq_db?schema=public&connection_limit=10&pool_timeout=30&pgbouncer=true&statement_cache_size=0&pool_min_size=2",
+            "postgresql://user:pass@localhost:5432/afaq_db",
+        ),
+        (
+            "postgresql://user:pass@localhost:5432/afaq_db?connection_limit=20&sslmode=require&pool_timeout=15&pgbouncer=true&application_name=afaq-ai&connect_timeout=10&ssl=prefer",
+            "postgresql://user:pass@localhost:5432/afaq_db?sslmode=require&application_name=afaq-ai&connect_timeout=10&ssl=prefer",
+        ),
+        (
+            "postgresql://user:pass@localhost:5432/afaq_db?SCHEMA=public&Connection_Limit=5&PgBouncer=true&sslmode=require",
+            "postgresql://user:pass@localhost:5432/afaq_db?sslmode=require",
+        ),
     ],
 )
-def test_sanitize_asyncpg_dsn_strips_schema_and_preserves_pg_params(
+def test_sanitize_asyncpg_dsn_strips_prisma_params_and_preserves_pg_params(
     raw_dsn: str,
     expected_dsn: str,
 ) -> None:
@@ -66,7 +78,7 @@ async def test_connect_passes_sanitized_dsn_to_asyncpg_create_pool(
     monkeypatch.setattr(cleaning_repository.asyncpg, "create_pool", fake_create_pool)
 
     repo = CleaningRepository(
-        dsn="postgresql://afaq_ai_app:pw@db.example.internal:5432/afaq?schema=public&sslmode=require"
+        dsn="postgresql://afaq_ai_app:pw@db.example.internal:5432/afaq?schema=public&connection_limit=10&pool_timeout=20&pgbouncer=true&sslmode=require"
     )
     await repo.connect()
 
