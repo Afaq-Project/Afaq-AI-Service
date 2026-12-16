@@ -7,19 +7,19 @@ DB_USER="scraper"
 DB_PASSWORD="afaq_scraper_local_pw"
 DATABASE_URL="postgresql://${DB_USER}:${DB_PASSWORD}@127.0.0.1:5432/${DB_NAME}"
 
-if [[ -f "$PWD/prisma/schema.prisma" ]]; then
+if [[ -f "$PWD/pyproject.toml" && -f "$PWD/scripts/generate_prisma_client.sh" ]]; then
   PROJECT_ROOT="$PWD"
 else
-  SCHEMA_PATH="$(find /workspaces -maxdepth 4 -type f -path '*/prisma/schema.prisma' -print -quit 2>/dev/null || true)"
-  if [[ -z "$SCHEMA_PATH" ]]; then
-    echo "Could not find the Afaq project Prisma schema under /workspaces." >&2
+  GEN_SCRIPT="$(find /workspaces -maxdepth 4 -type f -path '*/scripts/generate_prisma_client.sh' -print -quit 2>/dev/null || true)"
+  if [[ -z "$GEN_SCRIPT" ]]; then
+    echo "Could not find the Afaq-AI-Service repository under /workspaces." >&2
     exit 1
   fi
-  PROJECT_ROOT="$(dirname "$(dirname "$SCHEMA_PATH")")"
+  PROJECT_ROOT="$(dirname "$(dirname "$GEN_SCRIPT")")"
 fi
 cd "$PROJECT_ROOT"
 
-for tool in docker uv python3; do
+for tool in docker uv python3 git npm; do
   if ! command -v "$tool" >/dev/null 2>&1; then
     echo "Required command is missing: $tool" >&2
     exit 1
@@ -43,7 +43,7 @@ if ! docker container inspect "$DB_CONTAINER" >/dev/null 2>&1; then
     --health-interval 5s \
     --health-timeout 3s \
     --health-retries 12 \
-    postgres:16
+    pgvector/pgvector:pg16
 else
   docker start "$DB_CONTAINER" >/dev/null 2>&1 || true
 fi
@@ -64,10 +64,34 @@ fi
 export DATABASE_URL
 export DIRECT_URL="$DATABASE_URL"
 uv sync --frozen
-uv run prisma generate
-# Build the Codespace database from the committed Prisma schema. This avoids
-# relying on migrations that may lag behind that schema; no data-loss override is used.
-uv run prisma db push
+./scripts/generate_prisma_client.sh
+
+# Apply central PostgreSQL migrations from Afaq-Database-service
+DB_SERVICE_DIR="${AFAQ_DATABASE_SERVICE_DIR:-}"
+TMP_DB_SERVICE_DIR=""
+cleanup_db_service() {
+  if [[ -n "$TMP_DB_SERVICE_DIR" && -d "$TMP_DB_SERVICE_DIR" ]]; then
+    rm -rf "$TMP_DB_SERVICE_DIR"
+  fi
+}
+trap cleanup_db_service EXIT
+
+if [[ -z "$DB_SERVICE_DIR" ]]; then
+  if [[ -d "$PROJECT_ROOT/../Afaq-Database-service" ]]; then
+    DB_SERVICE_DIR="$PROJECT_ROOT/../Afaq-Database-service"
+  else
+    TMP_DB_SERVICE_DIR="$(mktemp -d /tmp/afaq-db-service.XXXXXX)"
+    git clone --depth 1 https://github.com/Afaq-Project/Afaq-Database-service.git "$TMP_DB_SERVICE_DIR"
+    DB_SERVICE_DIR="$TMP_DB_SERVICE_DIR"
+  fi
+fi
+
+(
+  cd "$DB_SERVICE_DIR"
+  npm ci
+  npm run db:migrate:deploy
+)
+
 sudo uv run playwright install-deps chromium
 uv run playwright install chromium
 

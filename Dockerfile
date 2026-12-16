@@ -26,10 +26,12 @@ COPY pyproject.toml uv.lock ./
 # Install dependencies without installing root project
 RUN uv sync --frozen --no-dev --no-install-project
 
-# Copy prisma schema and generate the client
+# Fetch Python Prisma schema from Afaq-Prisma-Clients and generate the client
+ARG PRISMA_SCHEMA_REF=py-v1.0.0
 ENV PRISMA_BINARY_CACHE_DIR=/app/prisma-engines
-COPY prisma/ prisma/
-RUN uv run prisma generate
+RUN uv run python -c "import os, urllib.request; ref = os.environ['PRISMA_SCHEMA_REF']; url = f'https://raw.githubusercontent.com/Afaq-Project/Afaq-Prisma-Clients/{ref}/prisma/schema.python.prisma'; urllib.request.urlretrieve(url, '/tmp/schema.python.prisma')" \
+    && uv run prisma generate --schema /tmp/schema.python.prisma \
+    && rm -f /tmp/schema.python.prisma
 
 # Stage 2: Runtime
 FROM python:3.12-slim
@@ -60,7 +62,6 @@ COPY --from=builder --chown=appuser:appgroup /app/prisma-engines /app/prisma-eng
 # Copy the application code and necessary directories
 COPY --chown=appuser:appgroup src/ src/
 COPY --chown=appuser:appgroup scripts/ scripts/
-COPY --chown=appuser:appgroup prisma/ prisma/
 
 # Switch to the non-root user
 USER appuser

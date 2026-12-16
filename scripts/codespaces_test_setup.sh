@@ -187,10 +187,36 @@ chmod 600 "${TEST_ENV_FILE}"
 export DATABASE_URL DIRECT_URL TEST_API_KEY TEST_DB_NAME TEST_DB_PORT TEST_DB_USER
 export ENVIRONMENT=test
 
-echo "=== Syncing Python dependencies and database schema ==="
+echo "=== Syncing Python dependencies, central migrations, and Prisma client ==="
 uv sync --frozen --all-groups
-uv run prisma db push --skip-generate
-uv run prisma generate
+
+# Apply central PostgreSQL migrations from Afaq-Database-service
+DB_SERVICE_DIR="${AFAQ_DATABASE_SERVICE_DIR:-}"
+TMP_DB_SERVICE_DIR=""
+cleanup_db_service() {
+    if [[ -n "${TMP_DB_SERVICE_DIR}" && -d "${TMP_DB_SERVICE_DIR}" ]]; then
+        rm -rf "${TMP_DB_SERVICE_DIR}"
+    fi
+}
+trap cleanup_db_service EXIT
+
+if [[ -z "${DB_SERVICE_DIR}" ]]; then
+    if [[ -d "${REPO_ROOT}/../Afaq-Database-service" ]]; then
+        DB_SERVICE_DIR="${REPO_ROOT}/../Afaq-Database-service"
+    else
+        TMP_DB_SERVICE_DIR="$(mktemp -d /tmp/afaq-db-service.XXXXXX)"
+        git clone --depth 1 https://github.com/Afaq-Project/Afaq-Database-service.git "${TMP_DB_SERVICE_DIR}"
+        DB_SERVICE_DIR="${TMP_DB_SERVICE_DIR}"
+    fi
+fi
+
+(
+    cd "${DB_SERVICE_DIR}"
+    npm ci
+    npm run db:migrate:deploy
+)
+
+./scripts/generate_prisma_client.sh
 
 echo "=== Checking Chromium ==="
 if ! uv run python -c "from playwright.sync_api import sync_playwright; p = sync_playwright().start(); b = p.chromium.launch(headless=True); b.close(); p.stop()" >/dev/null 2>&1; then
