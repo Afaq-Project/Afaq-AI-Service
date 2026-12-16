@@ -142,13 +142,29 @@ def _dedupe_uuids(ids: list[UUID]) -> list[UUID]:
     return list(dict.fromkeys(ids))
 
 
+_PRISMA_ONLY_DSN_PARAMS = frozenset(
+    {
+        "schema",
+        "connection_limit",
+        "pool_timeout",
+        "pgbouncer",
+        "statement_cache_size",
+        "pool_min_size",
+        "socket_timeout",
+        "sslaccept",
+        "sslidentity",
+        "sslpassword",
+    }
+)
+
+
 def _sanitize_asyncpg_dsn(dsn: str) -> str:
-    """Strip Prisma-only query parameters (e.g. schema) before passing to asyncpg."""
+    """Strip Prisma-only query parameters before passing a DSN to asyncpg."""
     parsed = urlsplit(dsn)
     filtered_params = [
         (key, value)
         for key, value in parse_qsl(parsed.query, keep_blank_values=True)
-        if key != "schema"
+        if key.lower() not in _PRISMA_ONLY_DSN_PARAMS
     ]
     return urlunsplit(
         (

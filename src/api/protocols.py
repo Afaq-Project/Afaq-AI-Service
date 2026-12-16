@@ -2,6 +2,7 @@
 """FastAPI protocols and dependency injection container providers for scraping services."""
 
 import inspect
+import logging
 from collections.abc import AsyncIterator
 from typing import Annotated, Any, Protocol, runtime_checkable
 
@@ -36,6 +37,8 @@ from src.modules.scraping.services.scraper_service import ScraperService
 from src.modules.scraping.services.template_engine_service import (
     TemplateEngineService,
 )
+
+logger = logging.getLogger(__name__)
 
 
 # [OMA-W004-FIX-CYCLE-2] Protocol interface for ScraperService orchestrator
@@ -234,8 +237,12 @@ async def get_scraper_service(
             client_db = get_client()
             if client_db.is_connected():
                 _singleton_scraper_service._repository._db = client_db
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning(
+                "Failed to refresh disconnected Prisma client on ScraperService: %s",
+                exc,
+                exc_info=True,
+            )
     return _singleton_scraper_service
 
 

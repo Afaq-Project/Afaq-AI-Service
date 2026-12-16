@@ -26,12 +26,16 @@ COPY pyproject.toml uv.lock ./
 # Install dependencies without installing root project
 RUN uv sync --frozen --no-dev --no-install-project
 
-# Fetch Python Prisma schema from Afaq-Prisma-Clients and generate the client
-ARG PRISMA_SCHEMA_REF=py-v1.0.0
+# Fetch commit-pinned Python Prisma schema from Afaq-Prisma-Clients, verify SHA-256, and generate the client
+# Pinned to tag py-v1.0.0
+ARG PRISMA_SCHEMA_REF=48340fe8a8db64c70c6d5c3e960c4478890e3a8d
+ARG PRISMA_SCHEMA_SHA256=4540a35470653ea32b0d9134263019ed0f29ac25e89e11ea10275a48a234325a
 ENV PRISMA_BINARY_CACHE_DIR=/app/prisma-engines
-RUN uv run python -c "import os, urllib.request; ref = os.environ['PRISMA_SCHEMA_REF']; url = f'https://raw.githubusercontent.com/Afaq-Project/Afaq-Prisma-Clients/{ref}/prisma/schema.python.prisma'; urllib.request.urlretrieve(url, '/tmp/schema.python.prisma')" \
-    && uv run prisma generate --schema /tmp/schema.python.prisma \
-    && rm -f /tmp/schema.python.prisma
+COPY scripts/generate_prisma_client.sh /tmp/generate_prisma_client.sh
+RUN PRISMA_SCHEMA_REF="${PRISMA_SCHEMA_REF}" \
+    PRISMA_SCHEMA_SHA256="${PRISMA_SCHEMA_SHA256}" \
+    bash /tmp/generate_prisma_client.sh \
+    && rm -f /tmp/generate_prisma_client.sh
 
 # Stage 2: Runtime
 FROM python:3.12-slim
