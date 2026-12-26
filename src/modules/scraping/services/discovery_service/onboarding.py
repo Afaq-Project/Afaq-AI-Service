@@ -485,19 +485,54 @@ class DiscoveryService:
                 logger.warning("Failed to validate or create Level 1 template: %s", exc)
 
         if detail_discovery and detail_discovery.title_selector:
-            l2_selectors: dict[str, str] = {
-                "title": detail_discovery.title_selector,
-                "content": detail_discovery.content_selector or "article",
+            l2_fields: dict[str, dict[str, Any]] = {
+                "title": {
+                    "selector": detail_discovery.title_selector,
+                    "required": True,
+                },
+                "description": {
+                    "selector": detail_discovery.content_selector or "article",
+                    "required": True,
+                },
             }
-            if detail_discovery.deadline_selector:
-                l2_selectors["deadline"] = detail_discovery.deadline_selector
-            if detail_discovery.application_link_selector:
-                l2_selectors["application_link"] = (
-                    detail_discovery.application_link_selector
-                )
+            optional_selectors = (
+                ("deadline_raw", detail_discovery.deadline_selector),
+                (
+                    "application_url_candidate",
+                    detail_discovery.application_link_selector,
+                ),
+                ("min_gpa_raw", detail_discovery.min_gpa_selector),
+                ("age_requirement_raw", detail_discovery.age_requirement_selector),
+                (
+                    "gender_requirement_raw",
+                    detail_discovery.gender_requirement_selector,
+                ),
+                ("country_scope_raw", detail_discovery.country_scope_selector),
+                (
+                    "requires_completed_degree_raw",
+                    detail_discovery.requires_completed_degree_selector,
+                ),
+                (
+                    "experience_requirement_raw",
+                    detail_discovery.experience_requirement_selector,
+                ),
+                (
+                    "required_languages_raw",
+                    detail_discovery.required_languages_selector,
+                ),
+                ("required_tests_raw", detail_discovery.required_tests_selector),
+                ("funding_type_raw", detail_discovery.funding_type_selector),
+                ("benefits_raw", detail_discovery.benefits_selector),
+            )
+            for field_name, selector in optional_selectors:
+                if selector:
+                    l2_fields[field_name] = {
+                        "selector": selector,
+                        "required": False,
+                    }
             l2_schema: dict[str, Any] = {
                 "schema_name": f"{effective_domain}_detail_l2",
-                "selectors": l2_selectors,
+                "fields": l2_fields,
             }
 
             try:

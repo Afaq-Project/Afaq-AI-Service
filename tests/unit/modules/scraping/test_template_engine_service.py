@@ -19,8 +19,10 @@ from src.modules.scraping.services.template_engine_service import (
     parse_html,
 )
 from src.modules.scraping.services.template_engine_service.matcher import (
+    evaluate_gate_2_coverage,
     evaluate_gate_3_text_bounds,
     extract_level_2_detail,
+    extract_required_fields,
 )
 from src.modules.security.exceptions import (
     ERR_SELECTOR_SYNTAX_INVALID,
@@ -766,3 +768,161 @@ async def test_template_cache_hit_and_invalidation_on_create_template(
     )
     assert res3 is created_tpl
     assert mock_repo.get_templates_for_source.await_count == 2
+
+
+def test_evaluate_gate_2_coverage_required_vs_legacy_fields():
+    """Gate 2 scores only required fields when flagged and preserves legacy all-field scoring."""
+    html = """
+    <html><body>
+        <article>
+            <h1 class="title">DAAD Research Grant</h1>
+            <div class="desc">Full research funding for doctoral candidates.</div>
+            <span class="opt-gpa">3.5</span>
+            <span class="opt-short">M</span>
+        </article>
+    </body></html>
+    """
+    soup = parse_html(html)
+
+    # 1. Required fields succeed while optional fields are missing -> Gate 2 passes.
+    schema_with_optional_missing = {
+        "schema_name": "detail_v1_1",
+        "fields": {
+            "title": {"selector": ".title", "required": True},
+            "description": {"selector": ".desc", "required": True},
+            "min_gpa_raw": {"selector": ".missing-gpa", "required": False},
+            "benefits_raw": {"selector": ".missing-benefits", "required": False},
+            "required_tests_raw": {"selector": ".missing-tests", "required": False},
+        },
+    }
+    required = extract_required_fields(schema_with_optional_missing)
+    assert required == {"title", "description"}
+
+    selectors = {
+        k: v["selector"] for k, v in schema_with_optional_missing["fields"].items()
+    }
+    passed, texts = evaluate_gate_2_coverage(soup, selectors, required_fields=required)
+    assert passed is True
+    assert texts == [
+        "DAAD Research Grant",
+        "Full research funding for doctoral candidates.",
+    ]
+
+    tpl_pass = ScrapingTemplate.model_construct(
+        id="tpl_req_pass",
+        level=2,
+        version=1,
+        hit_count=10,
+        template_schema=schema_with_optional_missing,
+    )
+    engine = TemplateEngineService()
+    assert engine.match_template_deterministic(html, [tpl_pass], soup=soup) is tpl_pass
+
+    # 2. Required field missing fails even when optional fields extract cleanly.
+    schema_with_required_missing = {
+        "schema_name": "detail_v1_1_fail",
+        "fields": {
+            "title": {"selector": ".title", "required": True},
+            "description": {"selector": ".missing-desc", "required": True},
+            "min_gpa_raw": {"selector": ".opt-gpa", "required": False},
+            "gender_requirement_raw": {"selector": ".opt-short", "required": False},
+        },
+    }
+    req_fail = extract_required_fields(schema_with_required_missing)
+    assert req_fail == {"title", "description"}
+    selectors_fail = {
+        k: v["selector"] for k, v in schema_with_required_missing["fields"].items()
+    }
+    passed_fail, _ = evaluate_gate_2_coverage(
+        soup, selectors_fail, required_fields=req_fail
+    )
+    assert passed_fail is False
+
+    tpl_fail = ScrapingTemplate.model_construct(
+        id="tpl_req_fail",
+        level=2,
+        version=1,
+        hit_count=10,
+        template_schema=schema_with_required_missing,
+    )
+    assert engine.match_template_deterministic(html, [tpl_fail], soup=soup) is None
+
+    # 3. Short optional field value does not break Gate 3 when only required fields are evaluated.
+    schema_short_optional = {
+        "schema_name": "detail_short_opt",
+        "fields": {
+            "title": {"selector": ".title", "required": True},
+            "description": {"selector": ".desc", "required": True},
+            "gender_requirement_raw": {"selector": ".opt-short", "required": False},
+        },
+    }
+    tpl_short_opt = ScrapingTemplate.model_construct(
+        id="tpl_short_opt",
+        level=2,
+        version=1,
+        hit_count=10,
+        template_schema=schema_short_optional,
+    )
+    assert (
+        engine.match_template_deterministic(html, [tpl_short_opt], soup=soup)
+        is tpl_short_opt
+    )
+
+    # 4. Legacy schema with no `required` flags evaluates all non-container fields.
+    legacy_schema = {
+        "schema_name": "legacy_detail",
+        "selectors": {
+            "title": ".title",
+            "description": ".desc",
+            "min_gpa_raw": ".missing-gpa",
+            "benefits_raw": ".missing-benefits",
+        },
+    }
+    assert extract_required_fields(legacy_schema) is None
+    legacy_passed, _ = evaluate_gate_2_coverage(soup, legacy_schema["selectors"])
+    assert legacy_passed is False
+
+    tpl_legacy = ScrapingTemplate.model_construct(
+        id="tpl_legacy",
+        level=2,
+        version=1,
+        hit_count=10,
+        template_schema=legacy_schema,
+    )
+    assert engine.match_template_deterministic(html, [tpl_legacy], soup=soup) is None
+
+
+def test_extract_level_2_detail_v1_1_list_fields_and_app_url_candidate():
+    """New v1.1 list fields extract lists and application_url_candidate extracts href."""
+    html = """
+    <html><body>
+        <article>
+            <h1>Merit Fellowship</h1>
+            <a class="apply" href="https://apply.example.edu/merit">Apply Now</a>
+            <span class="gpa">3.2 / 4.0</span>
+            <ul class="langs"><li>English</li><li>Arabic</li></ul>
+            <ul class="tests"><li>IELTS 6.5</li><li>GRE 315</li></ul>
+            <ul class="benefits"><li>Full Tuition</li><li>Monthly Stipend</li></ul>
+        </article>
+    </body></html>
+    """
+    selectors = {
+        "title": "h1",
+        "application_url_candidate": "a.apply",
+        "min_gpa_raw": ".gpa",
+        "required_languages_raw": ".langs",
+        "required_tests_raw": ".tests",
+        "benefits_raw": ".benefits",
+    }
+    template = ScrapingTemplate.model_construct(
+        id="tpl_v1_1",
+        level=2,
+        version=1,
+        template_schema={"schema_name": "detail_v1_1", "selectors": selectors},
+    )
+    result = extract_level_2_detail(parse_html(html), template, selectors)
+    assert result.data["application_url_candidate"] == "https://apply.example.edu/merit"
+    assert result.data["min_gpa_raw"] == "3.2 / 4.0"
+    assert result.data["required_languages_raw"] == ["English", "Arabic"]
+    assert result.data["required_tests_raw"] == ["IELTS 6.5", "GRE 315"]
+    assert result.data["benefits_raw"] == ["Full Tuition", "Monthly Stipend"]

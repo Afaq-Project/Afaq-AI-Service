@@ -162,7 +162,7 @@ async def _run_crawl(
     return repository, extracted_count
 
 
-async def test_raw_payload_passed_to_create_grant_detail_includes_schema_version_1_0(
+async def test_raw_payload_passed_to_create_grant_detail_includes_schema_version_1_1(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     repository, extracted_count = await _run_crawl(monkeypatch, html=HTML_NO_APP_URL)
@@ -173,8 +173,70 @@ async def test_raw_payload_passed_to_create_grant_detail_includes_schema_version
     assert len(repository.created_details) == 1
 
     raw_payload = repository.created_details[0].raw_payload
-    assert raw_payload["schema_version"] == "1.0"
+    assert raw_payload["schema_version"] == "1.1"
     assert raw_payload["schema_version"] == RAW_OPPORTUNITY_PAYLOAD_VERSION
+
+
+async def test_crawl_details_phase_populates_v1_1_template_fields(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Level 2 template v1.1 scalar and list fields validate and persist with schema_version 1.1."""
+    monkeypatch.setattr(asyncio, "sleep", _noop_sleep)
+
+    repository = _AtomicBatchFakeRepository(
+        [SimpleNamespace(id=LISTING_ID, discovered_url=SOURCE_URL)]
+    )
+
+    class _V11TemplateEngine:
+        async def get_or_synthesize_template(self, **_kwargs: Any) -> Any:
+            return SimpleNamespace(id="tpl-v11", version=2)
+
+        def extract_with_template(self, _html: str, _tpl: Any) -> Any:
+            return SimpleNamespace(
+                data={
+                    "title": "DAAD Masters Fellowship",
+                    "description": "Full funding in Germany.",
+                    "min_gpa_raw": "3.0/4.0",
+                    "required_languages_raw": ["English", "German"],
+                    "required_tests_raw": ["IELTS 6.5"],
+                    "funding_type_raw": "Fully Funded",
+                    "benefits_raw": ["Tuition waiver", "Monthly stipend"],
+                    "field_results": {"title": True},
+                    "_field_results": {"title": True},
+                }
+            )
+
+    class _SimpleCrawler:
+        max_concurrent_crawls = 1
+
+        async def crawl_page(self, *, url: str, **_kwargs: Any) -> CrawlResult:
+            return CrawlResult(
+                url=url, canonical_url=url, status_code=200, html=HTML_NO_APP_URL
+            )
+
+    extracted = await crawl_details_phase(
+        crawler_service=_SimpleCrawler(),  # type: ignore[arg-type]
+        language_classifier=_FakeLanguageClassifier(),  # type: ignore[arg-type]
+        document_ingestion=None,
+        repository=repository,  # type: ignore[arg-type]
+        operation_id=OPERATION_ID,
+        source=SimpleNamespace(id=SOURCE_ID, url="https://example.com"),
+        config=None,
+        operation_token=None,
+        source_token=None,
+        template_engine=_V11TemplateEngine(),
+    )
+
+    assert extracted == 1
+    assert repository.failures == []
+    raw_payload = repository.atomic_batches[0][0][0].raw_payload
+    assert raw_payload["schema_version"] == "1.1"
+    assert raw_payload["min_gpa_raw"] == "3.0/4.0"
+    assert raw_payload["required_languages_raw"] == ["English", "German"]
+    assert raw_payload["required_tests_raw"] == ["IELTS 6.5"]
+    assert raw_payload["funding_type_raw"] == "Fully Funded"
+    assert raw_payload["benefits_raw"] == ["Tuition waiver", "Monthly stipend"]
+    assert raw_payload["age_requirement_raw"] is None
 
 
 async def test_no_app_url_yields_unverified_and_no_final_application_url(
