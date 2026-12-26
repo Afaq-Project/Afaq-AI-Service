@@ -97,7 +97,9 @@ class TestQualityGateService:
         normalized = self.normalizer.normalize(assessment)
         assert normalized.title is None
 
-        matched = MatchedOpportunityDraft(**normalized.model_dump())
+        matched = MatchedOpportunityDraft(
+            **normalized.model_dump(exclude={"parsed_languages", "parsed_tests"})
+        )
         bundle = self.quality_gate.evaluate(matched, assessment)
 
         assert bundle.cleaning_status == OpportunityCleaningStatus.INCOMPLETE
@@ -227,3 +229,122 @@ class TestQualityGateService:
         bundle_offset = self.quality_gate.evaluate(matched_offset, assessment)
 
         assert bundle_utc.content_hash == bundle_offset.content_hash
+
+    def test_v1_1_check_constraints_sanitize_without_downgrading_complete(
+        self,
+    ) -> None:
+        assessment = _make_assessment(classification=InputClassification.COMPLETE)
+        matched = _make_matched_draft(
+            min_gpa_raw=Decimal("4.50"),
+            min_gpa_scale="OUT_OF_4",
+            min_gpa_normalized=Decimal("112.50"),
+            min_age=35,
+            max_age=20,
+            min_experience_months=-6,
+            allowed_gender="OTHER",
+            country_scope_type="INVALID_SCOPE",
+            funding_type="UNKNOWN_FUNDING",
+            benefits=["TUITION", "BOGUS"],
+        )
+
+        bundle = self.quality_gate.evaluate(matched, assessment)
+
+        assert bundle.cleaning_status == OpportunityCleaningStatus.COMPLETE
+        assert bundle.degraded_from_complete is False
+        d = bundle.matched_draft
+        assert d.min_gpa_raw is None
+        assert d.min_gpa_scale is None
+        assert d.min_gpa_normalized is None
+        assert d.min_age is None
+        assert d.max_age is None
+        assert d.min_experience_months is None
+        assert d.allowed_gender is None
+        assert d.country_scope_type == "EITHER"
+        assert d.funding_type is None
+        assert d.benefits == ["TUITION"]
+
+        excluded_fields = {
+            diag.field_name
+            for diag in bundle.diagnostics
+            if diag.status == "invalid_excluded"
+        }
+        assert excluded_fields == {
+            "min_gpa",
+            "age_bounds",
+            "min_experience_months",
+            "allowed_gender",
+            "country_scope_type",
+            "funding_type",
+            "benefits",
+        }
+
+    def test_v1_1_incomplete_gpa_triplet_nulled_out(self) -> None:
+        assessment = _make_assessment(classification=InputClassification.COMPLETE)
+        matched = _make_matched_draft(
+            min_gpa_raw=Decimal("3.50"),
+            min_gpa_scale=None,
+            min_gpa_normalized=Decimal("87.50"),
+        )
+        bundle = self.quality_gate.evaluate(matched, assessment)
+        assert bundle.matched_draft.min_gpa_raw is None
+        assert bundle.matched_draft.min_gpa_scale is None
+        assert bundle.matched_draft.min_gpa_normalized is None
+        assert any(
+            d.field_name == "min_gpa" and d.status == "invalid_excluded"
+            for d in bundle.diagnostics
+        )
+
+    def test_content_hash_order_invariant_on_benefits_and_sensitive_to_v1_1_fields(
+        self,
+    ) -> None:
+        assessment = _make_assessment(classification=InputClassification.COMPLETE)
+        test_a = {
+            "test_id": str(uuid4()),
+            "min_score": 6.5,
+            "alternative_group": 1,
+            "is_mandatory": True,
+        }
+        test_b = {
+            "test_id": str(uuid4()),
+            "min_score": 90.0,
+            "alternative_group": 1,
+            "is_mandatory": True,
+        }
+
+        base = _make_matched_draft(
+            min_gpa_raw=Decimal("3.50"),
+            min_gpa_scale="OUT_OF_4",
+            min_gpa_normalized=Decimal("87.50"),
+            benefits=["TRAVEL", "TUITION", "STIPEND"],
+            required_tests=[test_b, test_a],
+        )
+        reordered = _make_matched_draft(
+            min_gpa_raw=Decimal("3.50"),
+            min_gpa_scale="OUT_OF_4",
+            min_gpa_normalized=Decimal("87.50"),
+            benefits=["STIPEND", "TRAVEL", "TUITION"],
+            required_tests=[test_a, test_b],
+        )
+        changed_gpa = _make_matched_draft(
+            min_gpa_raw=Decimal("3.70"),
+            min_gpa_scale="OUT_OF_4",
+            min_gpa_normalized=Decimal("92.50"),
+            benefits=["STIPEND", "TRAVEL", "TUITION"],
+            required_tests=[test_a, test_b],
+        )
+        changed_tests = _make_matched_draft(
+            min_gpa_raw=Decimal("3.50"),
+            min_gpa_scale="OUT_OF_4",
+            min_gpa_normalized=Decimal("87.50"),
+            benefits=["STIPEND", "TRAVEL", "TUITION"],
+            required_tests=[{**test_a, "min_score": 7.0}, test_b],
+        )
+
+        h_base = self.quality_gate.evaluate(base, assessment).content_hash
+        h_reordered = self.quality_gate.evaluate(reordered, assessment).content_hash
+        h_gpa = self.quality_gate.evaluate(changed_gpa, assessment).content_hash
+        h_tests = self.quality_gate.evaluate(changed_tests, assessment).content_hash
+
+        assert h_base == h_reordered
+        assert h_base != h_gpa
+        assert h_base != h_tests

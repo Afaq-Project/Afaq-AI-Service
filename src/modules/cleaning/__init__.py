@@ -56,6 +56,8 @@ from src.modules.cleaning.models import (
     OperationCompletionNotifierProtocol,
     OpportunityCleaningStatus,
     OpportunityPublicationStatus,
+    ParsedLanguageRequirement,
+    ParsedTestRequirement,
     Phase2Assessment,
     RawRecordMetadata,
     ReconciliationSweepReport,
@@ -133,4 +135,6 @@ __all__ = [
     "CleaningTriggerProtocol",
     "EntityMatcherStrategy",
     "OperationCompletionNotifierProtocol",
+    "ParsedLanguageRequirement",
+    "ParsedTestRequirement",
 ]

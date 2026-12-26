@@ -27,7 +27,7 @@ from src.modules.cleaning.models import (
     RawRecordMetadata,
 )
 
-_SUPPORTED_SCHEMA_VERSION = "1.0"
+_SUPPORTED_SCHEMA_VERSIONS = frozenset({"1.0", "1.1"})
 _MIN_CORE_TEXT_LENGTH = 3
 _DEFAULT_MAX_PAYLOAD_BYTES = 5_242_880
 _DEFAULT_MAX_JSON_DEPTH = 10
@@ -49,12 +49,11 @@ _TYPE_ERROR_CODES = frozenset(
 StrictLimitedStr = str
 
 
-class RawOpportunityPayloadV1(BaseModel):
-    """Strict Pydantic v2 contract matching raw_opportunity_payload_v1.0.schema.json."""
+class _RawOpportunityPayloadBase(BaseModel):
+    """Shared strict fields across raw opportunity payload contract versions."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    schema_version: Literal["1.0"]
     title: StrictLimitedStr | None = None
     description: StrictLimitedStr | None = None
     provider_institution_name: StrictLimitedStr | None = None
@@ -84,6 +83,34 @@ class RawOpportunityPayloadV1(BaseModel):
     )
 
 
+class RawOpportunityPayloadV1(_RawOpportunityPayloadBase):
+    """Strict Pydantic v2 contract matching raw_opportunity_payload_v1.0.schema.json."""
+
+    schema_version: Literal["1.0"]
+
+
+class RawOpportunityPayloadV1_1(_RawOpportunityPayloadBase):
+    """Strict Pydantic v2 contract matching extraction_contract.py v1.1."""
+
+    schema_version: Literal["1.1"]
+    min_gpa_raw: StrictLimitedStr | None = None
+    age_requirement_raw: StrictLimitedStr | None = None
+    gender_requirement_raw: StrictLimitedStr | None = None
+    country_scope_raw: StrictLimitedStr | None = None
+    requires_completed_degree_raw: StrictLimitedStr | None = None
+    experience_requirement_raw: StrictLimitedStr | None = None
+    required_languages_raw: list[StrictLimitedStr] = Field(
+        default_factory=list, max_length=_DEFAULT_MAX_LIST_ITEMS
+    )
+    required_tests_raw: list[StrictLimitedStr] = Field(
+        default_factory=list, max_length=_DEFAULT_MAX_LIST_ITEMS
+    )
+    funding_type_raw: StrictLimitedStr | None = None
+    benefits_raw: list[StrictLimitedStr] = Field(
+        default_factory=list, max_length=_DEFAULT_MAX_LIST_ITEMS
+    )
+
+
 class PayloadClassifierService:
     """Pure in-memory Phase 2 validator and classifier for raw opportunity payloads."""
 
@@ -102,7 +129,7 @@ class PayloadClassifierService:
         raw_payload: dict[str, Any] | str | None,
         metadata: RawRecordMetadata,
     ) -> Phase2Assessment:
-        """Validate raw_payload against v1.0 contract and classify completeness."""
+        """Validate raw_payload against v1.0 or v1.1 contract and classify completeness."""
         payload_dict, error = self._parse_and_check_limits(raw_payload)
         if error is not None or payload_dict is None:
             return self._invalid_assessment(
@@ -121,13 +148,14 @@ class PayloadClassifierService:
                 message="Payload schema_version is missing or unsupported",
             )
 
-        validated, contract_error = self._validate_contract_v1(payload_dict)
+        schema_version = payload_dict["schema_version"]
+        validated, contract_error = self._validate_contract(payload_dict, schema_version)
         if contract_error is not None or validated is None:
             return self._invalid_assessment(
                 metadata=metadata,
                 error_code=contract_error or ERR_CLEANING_PAYLOAD_INVALID_JSON,
                 field_name="raw_payload",
-                message="Payload failed strict v1.0 contract validation",
+                message=f"Payload failed strict v{schema_version} contract validation",
             )
 
         return self._classify_validated(validated, metadata)
@@ -242,16 +270,22 @@ class PayloadClassifierService:
         if "schema_version" not in payload_dict:
             return ERR_CLEANING_CONTRACT_VERSION_MISSING
         version = payload_dict.get("schema_version")
-        if not isinstance(version, str) or version != _SUPPORTED_SCHEMA_VERSION:
+        if not isinstance(version, str) or version not in _SUPPORTED_SCHEMA_VERSIONS:
             return ERR_CLEANING_CONTRACT_VERSION_UNSUPPORTED
         return None
 
-    def _validate_contract_v1(
+    def _validate_contract(
         self,
         payload_dict: dict[str, Any],
-    ) -> tuple[RawOpportunityPayloadV1 | None, str | None]:
+        schema_version: str,
+    ) -> tuple[_RawOpportunityPayloadBase | None, str | None]:
+        contract_cls: type[_RawOpportunityPayloadBase] = (
+            RawOpportunityPayloadV1_1
+            if schema_version == "1.1"
+            else RawOpportunityPayloadV1
+        )
         try:
-            validated = RawOpportunityPayloadV1.model_validate(payload_dict)
+            validated = contract_cls.model_validate(payload_dict)
         except ValidationError as exc:
             return None, self._map_validation_error(exc)
 
@@ -260,7 +294,7 @@ class PayloadClassifierService:
 
         return validated, None
 
-    def _exceeds_text_limit(self, validated: RawOpportunityPayloadV1) -> bool:
+    def _exceeds_text_limit(self, validated: _RawOpportunityPayloadBase) -> bool:
         limit = self._max_text_length
         for value in validated.model_dump().values():
             if isinstance(value, str) and len(value) > limit:
@@ -290,7 +324,7 @@ class PayloadClassifierService:
 
     def _classify_validated(
         self,
-        validated: RawOpportunityPayloadV1,
+        validated: _RawOpportunityPayloadBase,
         metadata: RawRecordMetadata,
     ) -> Phase2Assessment:
         if not self._has_min_text(validated.description) or not self._has_min_text(

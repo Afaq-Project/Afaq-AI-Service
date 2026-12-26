@@ -392,3 +392,109 @@ class TestPayloadClassifierService:
         )
         assert res_list_over_500.classification == InputClassification.INVALID
         assert res_list_over_500.error_code == ERR_CLEANING_PAYLOAD_INVALID_JSON
+
+    def test_v1_1_payload_accepts_all_ten_new_fields_as_complete(self) -> None:
+        metadata = _make_metadata()
+        payload = _make_valid_payload(
+            schema_version="1.1",
+            min_gpa_raw="3.5/4.0",
+            age_requirement_raw="18-30",
+            gender_requirement_raw="female only",
+            country_scope_raw="citizens only",
+            requires_completed_degree_raw="yes",
+            experience_requirement_raw="2 years",
+            required_languages_raw=["English (Advanced)"],
+            required_tests_raw=["IELTS 6.5 or TOEFL iBT 90"],
+            funding_type_raw="fully funded",
+            benefits_raw=["tuition", "stipend"],
+        )
+
+        assessment = self.service.classify_and_map(payload, metadata)
+
+        assert assessment.classification == InputClassification.COMPLETE
+        assert assessment.missing_fields == []
+        assert assessment.error_code is None
+        assert assessment.parsed_payload is not None
+        assert assessment.parsed_payload["schema_version"] == "1.1"
+        assert assessment.parsed_payload["min_gpa_raw"] == "3.5/4.0"
+        assert assessment.parsed_payload["required_tests_raw"] == [
+            "IELTS 6.5 or TOEFL iBT 90"
+        ]
+        assert assessment.parsed_payload["benefits_raw"] == ["tuition", "stipend"]
+
+    def test_v1_1_missing_none_or_empty_new_fields_stay_complete(self) -> None:
+        metadata = _make_metadata()
+
+        res_omitted = self.service.classify_and_map(
+            _make_valid_payload(schema_version="1.1"),
+            metadata,
+        )
+        assert res_omitted.classification == InputClassification.COMPLETE
+        assert res_omitted.missing_fields == []
+
+        res_empty = self.service.classify_and_map(
+            _make_valid_payload(
+                schema_version="1.1",
+                min_gpa_raw=None,
+                age_requirement_raw="",
+                gender_requirement_raw=None,
+                country_scope_raw="",
+                requires_completed_degree_raw=None,
+                experience_requirement_raw="",
+                required_languages_raw=[],
+                required_tests_raw=[],
+                funding_type_raw=None,
+                benefits_raw=[],
+            ),
+            metadata,
+        )
+        assert res_empty.classification == InputClassification.COMPLETE
+        assert res_empty.missing_fields == []
+
+    def test_v1_1_rejects_unknown_extra_and_type_mismatches(self) -> None:
+        metadata = _make_metadata()
+
+        res_unknown = self.service.classify_and_map(
+            _make_valid_payload(schema_version="1.1", unknown_v1_1_field="x"),
+            metadata,
+        )
+        assert res_unknown.classification == InputClassification.INVALID
+        assert res_unknown.error_code == ERR_CLEANING_UNKNOWN_FIELDS
+
+        for bad_kwargs in (
+            {"min_gpa_raw": 3.5},
+            {"required_tests_raw": "IELTS 6.5"},
+            {"required_languages_raw": None},
+            {"benefits_raw": "tuition"},
+        ):
+            res_type = self.service.classify_and_map(
+                _make_valid_payload(schema_version="1.1", **bad_kwargs),
+                metadata,
+            )
+            assert res_type.classification == InputClassification.INVALID
+            assert res_type.error_code == ERR_CLEANING_TYPE_MISMATCH
+
+    @pytest.mark.parametrize(
+        ("field_name", "value"),
+        [
+            ("min_gpa_raw", "3.5/4.0"),
+            ("age_requirement_raw", "under 30"),
+            ("gender_requirement_raw", "female only"),
+            ("country_scope_raw", "nationality only"),
+            ("requires_completed_degree_raw", "yes"),
+            ("experience_requirement_raw", "2 years"),
+            ("required_languages_raw", ["English"]),
+            ("required_tests_raw", ["IELTS 6.5"]),
+            ("funding_type_raw", "full"),
+            ("benefits_raw", ["tuition"]),
+        ],
+    )
+    def test_v1_0_rejects_v1_1_fields_as_unknown(
+        self, field_name: str, value: Any
+    ) -> None:
+        res = self.service.classify_and_map(
+            _make_valid_payload(schema_version="1.0", **{field_name: value}),
+            _make_metadata(),
+        )
+        assert res.classification == InputClassification.INVALID
+        assert res.error_code == ERR_CLEANING_UNKNOWN_FIELDS

@@ -10,6 +10,7 @@ from src.modules.cleaning.services.content_normalizer_service import (
 from src.modules.cleaning.services.payload_classifier_service import (
     PayloadClassifierService,
     RawOpportunityPayloadV1,
+    RawOpportunityPayloadV1_1,
 )
 from src.modules.cleaning.services.quality_gate_service import QualityGateService
 from src.modules.cleaning.services.reconciliation_scheduler_service import (
@@ -23,8 +24,10 @@ from src.modules.cleaning.services.reference_matcher_service import (
     LanguageMatcher,
     MajorMatcher,
     OpportunityTypeMatcher,
+    ProficiencyLevelMatcher,
     ReferenceMatcherService,
     SpecialStatusMatcher,
+    StandardizedTestMatcher,
     normalize_lookup_key,
 )
 
@@ -40,10 +43,13 @@ __all__ = [
     "MajorMatcher",
     "OpportunityTypeMatcher",
     "PayloadClassifierService",
+    "ProficiencyLevelMatcher",
     "QualityGateService",
     "RawOpportunityPayloadV1",
+    "RawOpportunityPayloadV1_1",
     "ReconciliationSchedulerService",
     "ReferenceMatcherService",
     "SpecialStatusMatcher",
+    "StandardizedTestMatcher",
     "normalize_lookup_key",
 ]

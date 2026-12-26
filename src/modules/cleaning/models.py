@@ -167,6 +167,27 @@ class FundingNormalizationResult(BaseModel):
     status: str = "missing"
 
 
+class ParsedTestRequirement(BaseModel):
+    """Intermediate standardized test requirement parsed from raw text."""
+
+    model_config = ConfigDict(from_attributes=True, extra="forbid")
+
+    raw_test_name: str
+    min_score: Decimal
+    alternative_group: int = 0
+    is_mandatory: bool = True
+
+
+class ParsedLanguageRequirement(BaseModel):
+    """Intermediate language requirement parsed from raw text."""
+
+    model_config = ConfigDict(from_attributes=True, extra="forbid")
+
+    raw_language: str
+    raw_proficiency_level: str | None = None
+    is_mandatory: bool = True
+
+
 class NormalizedOpportunityDraft(BaseModel):
     """Normalized opportunity fields produced by Phase 3a content normalization."""
 
@@ -190,6 +211,20 @@ class NormalizedOpportunityDraft(BaseModel):
     majors: list[str] = Field(default_factory=list)
     special_statuses: list[str] = Field(default_factory=list)
     language_code: str | None = None
+    min_gpa_raw: Decimal | None = None
+    min_gpa_scale: str | None = None
+    min_gpa_normalized: Decimal | None = None
+    gpa_is_strict: bool = True
+    min_age: int | None = None
+    max_age: int | None = None
+    allowed_gender: str | None = None
+    country_scope_type: str = "EITHER"
+    requires_completed_degree: bool | None = None
+    min_experience_months: int | None = None
+    parsed_languages: list[ParsedLanguageRequirement] = Field(default_factory=list)
+    parsed_tests: list[ParsedTestRequirement] = Field(default_factory=list)
+    funding_type: str | None = None
+    benefits: list[str] = Field(default_factory=list)
     diagnostics: list[FieldDiagnostic] = Field(default_factory=list)
 
 
@@ -239,6 +274,21 @@ class MatchedOpportunityDraft(BaseModel):
     major_ids: list[UUID] = Field(default_factory=list)
     special_status_ids: list[UUID] = Field(default_factory=list)
 
+    min_gpa_raw: Decimal | None = None
+    min_gpa_scale: str | None = None
+    min_gpa_normalized: Decimal | None = None
+    gpa_is_strict: bool = True
+    min_age: int | None = None
+    max_age: int | None = None
+    allowed_gender: str | None = None
+    country_scope_type: str = "EITHER"
+    requires_completed_degree: bool | None = None
+    min_experience_months: int | None = None
+    required_languages: list[dict[str, Any]] | None = None
+    required_tests: list[dict[str, Any]] | None = None
+    funding_type: str | None = None
+    benefits: list[str] = Field(default_factory=list)
+
     match_results: list[EntityMatchResult] = Field(default_factory=list)
     diagnostics: list[FieldDiagnostic] = Field(default_factory=list)
 
@@ -269,6 +319,8 @@ class ReferenceDataSnapshot(BaseModel):
     opportunity_types: list[dict[str, Any]] = Field(default_factory=list)
     special_statuses: list[dict[str, Any]] = Field(default_factory=list)
     languages_master: list[dict[str, Any]] = Field(default_factory=list)
+    standardized_tests: list[dict[str, Any]] = Field(default_factory=list)
+    proficiency_levels: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class FinalizeOpportunityCommand(BaseModel):

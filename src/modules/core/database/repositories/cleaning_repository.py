@@ -492,6 +492,18 @@ class CleaningRepository:
                     WHERE is_active = TRUE
                     ORDER BY sort_order ASC, name_en ASC
                     """)
+                standardized_tests = await conn.fetch("""
+                    SELECT id, name_en, name_ar, min_score, max_score, score_step
+                    FROM standardized_tests
+                    WHERE is_active = TRUE
+                    ORDER BY sort_order ASC, name_en ASC
+                    """)
+                proficiency_levels = await conn.fetch("""
+                    SELECT id, name_en, name_ar, sort_order
+                    FROM proficiency_levels
+                    WHERE is_active = TRUE
+                    ORDER BY sort_order ASC, name_en ASC
+                    """)
 
             return ReferenceDataSnapshot(
                 countries=[dict(r) for r in countries],
@@ -503,6 +515,8 @@ class CleaningRepository:
                 opportunity_types=[dict(r) for r in opportunity_types],
                 special_statuses=[dict(r) for r in special_statuses],
                 languages_master=[dict(r) for r in languages_master],
+                standardized_tests=[dict(r) for r in standardized_tests],
+                proficiency_levels=[dict(r) for r in proficiency_levels],
             )
         except CleaningError:
             raise
@@ -848,6 +862,16 @@ class CleaningRepository:
                         )
 
                     draft = cmd.bundle.matched_draft
+                    required_languages_json = (
+                        json.dumps(draft.required_languages)
+                        if draft.required_languages is not None
+                        else None
+                    )
+                    required_tests_json = (
+                        json.dumps(draft.required_tests)
+                        if draft.required_tests is not None
+                        else None
+                    )
                     opportunity_fields = (
                         cmd.source_id,
                         cmd.metadata.opportunity_group_id,
@@ -866,6 +890,20 @@ class CleaningRepository:
                         draft.is_remote,
                         cmd.bundle.cleaning_status.value,
                         cmd.bundle.content_hash,
+                        draft.min_gpa_raw,
+                        draft.min_gpa_scale,
+                        draft.min_gpa_normalized,
+                        draft.gpa_is_strict,
+                        draft.min_age,
+                        draft.max_age,
+                        draft.allowed_gender,
+                        draft.country_scope_type,
+                        draft.requires_completed_degree,
+                        draft.min_experience_months,
+                        required_languages_json,
+                        required_tests_json,
+                        draft.funding_type,
+                        list(draft.benefits),
                     )
                     if existing_opp is not None:
                         opportunity_id = existing_opp["id"]
@@ -889,6 +927,20 @@ class CleaningRepository:
                                 is_remote = $16,
                                 cleaning_status = $17::opportunity_cleaning_status,
                                 content_hash = $18,
+                                min_gpa_raw = $19,
+                                min_gpa_scale = $20::"GpaScale",
+                                min_gpa_normalized = $21,
+                                gpa_is_strict = $22,
+                                min_age = $23,
+                                max_age = $24,
+                                allowed_gender = $25::"Gender",
+                                country_scope_type = $26::country_scope_type,
+                                requires_completed_degree = $27,
+                                min_experience_months = $28,
+                                required_languages = $29::jsonb,
+                                required_tests = $30::jsonb,
+                                funding_type = $31::funding_type,
+                                benefits = $32::text[],
                                 updated_at = NOW()
                             WHERE id = $1
                             """,
@@ -920,13 +972,31 @@ class CleaningRepository:
                                 deadline,
                                 is_remote,
                                 cleaning_status,
-                                content_hash
+                                content_hash,
+                                min_gpa_raw,
+                                min_gpa_scale,
+                                min_gpa_normalized,
+                                gpa_is_strict,
+                                min_age,
+                                max_age,
+                                allowed_gender,
+                                country_scope_type,
+                                requires_completed_degree,
+                                min_experience_months,
+                                required_languages,
+                                required_tests,
+                                funding_type,
+                                benefits
                             )
                             VALUES (
                                 $1, $2, $3, $4, $5, $6,
                                 $7, $8, $9, $10, $11,
                                 $12, $13, $14, $15, $16,
-                                $17::opportunity_cleaning_status, $18
+                                $17::opportunity_cleaning_status, $18,
+                                $19, $20::"GpaScale", $21, $22,
+                                $23, $24, $25::"Gender", $26::country_scope_type,
+                                $27, $28, $29::jsonb, $30::jsonb,
+                                $31::funding_type, $32::text[]
                             )
                             RETURNING id
                             """,

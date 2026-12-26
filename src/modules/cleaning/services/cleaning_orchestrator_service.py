@@ -416,7 +416,12 @@ class CleaningOrchestratorService(CleaningTriggerProtocol):
             record.raw_payload.get("schema_version")
             if isinstance(record.raw_payload, dict)
             and isinstance(record.raw_payload.get("schema_version"), str)
-            else None
+            else (
+                assessment.parsed_payload.get("schema_version")
+                if isinstance(assessment.parsed_payload, dict)
+                and isinstance(assessment.parsed_payload.get("schema_version"), str)
+                else None
+            )
         )
 
         if assessment.classification == InputClassification.INVALID:
