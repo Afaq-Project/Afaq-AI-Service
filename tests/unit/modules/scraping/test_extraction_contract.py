@@ -137,7 +137,11 @@ def test_level2_template_accepts_v1_1_fields_with_required_flags():
     tpl = Level2TemplateContract(
         fields={
             "title": {"selector": "h1", "extraction": "text", "required": True},
-            "min_gpa_raw": {"selector": ".gpa", "extraction": "text", "required": False},
+            "min_gpa_raw": {
+                "selector": ".gpa",
+                "extraction": "text",
+                "required": False,
+            },
             "required_languages_raw": {
                 "selector": ".languages li",
                 "extraction": "list",

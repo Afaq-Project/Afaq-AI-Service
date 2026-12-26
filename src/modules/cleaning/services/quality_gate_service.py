@@ -313,7 +313,10 @@ class QualityGateService:
             valid_benefits = sorted(
                 {token for token in matched.benefits if token in _VALID_BENEFITS}
             )
-            if len(valid_benefits) != len(matched.benefits) or valid_benefits != matched.benefits:
+            if (
+                len(valid_benefits) != len(matched.benefits)
+                or valid_benefits != matched.benefits
+            ):
                 if len(valid_benefits) != len(set(matched.benefits)):
                     diagnostics.append(
                         FieldDiagnostic(

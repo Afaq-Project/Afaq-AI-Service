@@ -314,14 +314,22 @@ _EXP_MONTHS_NUM_RE = re.compile(
     r"(?P<num>\d+(?:\.\d+)?)\s*(?:months?|mos?|شهور|اشهر|شهرا|شهرين?|شهر)",
     re.IGNORECASE,
 )
-_EXP_YEAR_DUAL_RE = re.compile(r"\b(?:سنتين|سنتان|عامين|عامان|two\s+years)\b", re.IGNORECASE)
-_EXP_YEAR_SINGLE_RE = re.compile(r"\b(?:سنه\s+واحده|عام\s+واحد|one\s+year|a\s+year)\b", re.IGNORECASE)
+_EXP_YEAR_DUAL_RE = re.compile(
+    r"\b(?:سنتين|سنتان|عامين|عامان|two\s+years)\b", re.IGNORECASE
+)
+_EXP_YEAR_SINGLE_RE = re.compile(
+    r"\b(?:سنه\s+واحده|عام\s+واحد|one\s+year|a\s+year)\b", re.IGNORECASE
+)
 _EXP_MONTH_DUAL_RE = re.compile(r"\b(?:شهرين|شهران|two\s+months)\b", re.IGNORECASE)
-_EXP_MONTH_SINGLE_RE = re.compile(r"\b(?:شهر\s+واحد|one\s+month|a\s+month)\b", re.IGNORECASE)
+_EXP_MONTH_SINGLE_RE = re.compile(
+    r"\b(?:شهر\s+واحد|one\s+month|a\s+month)\b", re.IGNORECASE
+)
 _EXP_YEAR_WORDS = {"three": 3, "four": 4, "five": 5}
 _EXP_YEAR_WORD_RE = re.compile(r"\b(?P<word>three|four|five)\s+years?\b", re.IGNORECASE)
 _EXP_MONTH_WORDS = {"three": 3, "six": 6, "nine": 9}
-_EXP_MONTH_WORD_RE = re.compile(r"\b(?P<word>three|six|nine)\s+months?\b", re.IGNORECASE)
+_EXP_MONTH_WORD_RE = re.compile(
+    r"\b(?P<word>three|six|nine)\s+months?\b", re.IGNORECASE
+)
 
 _FUNDING_NEGATED_FULL_RE = re.compile(
     r"\bnot\s+fully\s+funded\b|ليس\s+ممول[ا]?\s+بالكامل|غير\s+ممول[هة]?\s+بالكامل",
@@ -1076,7 +1084,9 @@ class ContentNormalizerService:
             chunk = chunk.strip()
             if not chunk:
                 continue
-            slash_pieces = [piece.strip() for piece in chunk.split("/") if piece.strip()]
+            slash_pieces = [
+                piece.strip() for piece in chunk.split("/") if piece.strip()
+            ]
             if len(slash_pieces) > 1 and all(
                 any(ch.isalpha() for ch in piece) for piece in slash_pieces
             ):

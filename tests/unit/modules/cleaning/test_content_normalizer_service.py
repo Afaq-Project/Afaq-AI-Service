@@ -333,7 +333,15 @@ class TestContentNormalizerService:
         assert diags == []
 
     def test_parse_gpa_ambiguous_or_out_of_bounds(self) -> None:
-        for bad in ("3.5", "85", "4.5/4.0", "-1/100", "3.5/7.0", "105%", "3.0/4.0 or 80%"):
+        for bad in (
+            "3.5",
+            "85",
+            "4.5/4.0",
+            "-1/100",
+            "3.5/7.0",
+            "105%",
+            "3.0/4.0 or 80%",
+        ):
             diags: list[FieldDiagnostic] = []
             assert self.service.parse_gpa(bad, diags) == (None, None, None, True)
             assert len(diags) == 1
@@ -356,7 +364,10 @@ class TestContentNormalizerService:
             diags,
         )
 
-        assert [(p.raw_test_name, p.min_score, p.alternative_group, p.is_mandatory) for p in parsed] == [
+        assert [
+            (p.raw_test_name, p.min_score, p.alternative_group, p.is_mandatory)
+            for p in parsed
+        ] == [
             ("IELTS", Decimal("6.5"), 1, True),
             ("TOEFL iBT", Decimal("90"), 1, True),
             ("GRE", Decimal("310"), 0, True),
@@ -411,7 +422,10 @@ class TestContentNormalizerService:
         assert self.service.parse_age_bounds("18+") == (18, None)
 
         no_limit_diags: list[FieldDiagnostic] = []
-        assert self.service.parse_age_bounds("no age limit", no_limit_diags) == (None, None)
+        assert self.service.parse_age_bounds("no age limit", no_limit_diags) == (
+            None,
+            None,
+        )
         assert no_limit_diags == []
 
         for bad in ("35-20", "35..20", "under 150", "-5 to 25", "young adults"):
@@ -443,7 +457,9 @@ class TestContentNormalizerService:
 
     def test_parse_country_scope_and_completed_degree(self) -> None:
         assert self.service.parse_country_scope("citizens only") == "NATIONALITY_ONLY"
-        assert self.service.parse_country_scope("nationality only") == "NATIONALITY_ONLY"
+        assert (
+            self.service.parse_country_scope("nationality only") == "NATIONALITY_ONLY"
+        )
         assert self.service.parse_country_scope("للمواطنين فقط") == "NATIONALITY_ONLY"
         assert self.service.parse_country_scope("residents only") == "RESIDENCE_ONLY"
         assert self.service.parse_country_scope("residence only") == "RESIDENCE_ONLY"
@@ -453,10 +469,17 @@ class TestContentNormalizerService:
         assert self.service.parse_country_scope("") == "EITHER"
 
         assert self.service.parse_requires_completed_degree("yes") is True
-        assert self.service.parse_requires_completed_degree("must have completed degree") is True
-        assert self.service.parse_requires_completed_degree("حاصل على درجة مكتملة") is True
+        assert (
+            self.service.parse_requires_completed_degree("must have completed degree")
+            is True
+        )
+        assert (
+            self.service.parse_requires_completed_degree("حاصل على درجة مكتملة") is True
+        )
         assert self.service.parse_requires_completed_degree("no") is False
-        assert self.service.parse_requires_completed_degree("final year students") is False
+        assert (
+            self.service.parse_requires_completed_degree("final year students") is False
+        )
         assert self.service.parse_requires_completed_degree("لا يشترط التخرج") is False
         assert self.service.parse_requires_completed_degree(None) is None
         assert self.service.parse_requires_completed_degree("see portal") is None
@@ -475,7 +498,8 @@ class TestContentNormalizerService:
         diags: list[FieldDiagnostic] = []
         assert self.service.parse_experience_months("-2 years", diags) is None
         assert any(
-            d.field_name == "min_experience_months" and d.status == "unchanged_ambiguous"
+            d.field_name == "min_experience_months"
+            and d.status == "unchanged_ambiguous"
             for d in diags
         )
 

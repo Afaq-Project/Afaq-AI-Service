@@ -244,9 +244,7 @@ async def test_finalize_opportunity_atomic_update_persists_all_v1_1_columns() ->
     raw_id = uuid4()
     claim_token = uuid4()
     existing_id = uuid4()
-    conn = _RecordingConn(
-        existing_opp={"id": existing_id, "is_human_reviewed": False}
-    )
+    conn = _RecordingConn(existing_opp={"id": existing_id, "is_human_reviewed": False})
     conn.claim_token = claim_token
     repo = CleaningRepository(pool=_RecordingPool(conn))  # type: ignore[arg-type]
 

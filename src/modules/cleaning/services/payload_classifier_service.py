@@ -149,7 +149,9 @@ class PayloadClassifierService:
             )
 
         schema_version = payload_dict["schema_version"]
-        validated, contract_error = self._validate_contract(payload_dict, schema_version)
+        validated, contract_error = self._validate_contract(
+            payload_dict, schema_version
+        )
         if contract_error is not None or validated is None:
             return self._invalid_assessment(
                 metadata=metadata,
