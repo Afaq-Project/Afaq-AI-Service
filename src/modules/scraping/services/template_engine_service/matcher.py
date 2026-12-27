@@ -37,6 +37,9 @@ LIST_VALUED_LEVEL2_FIELDS: frozenset[str] = frozenset(
         "education_levels",
         "majors",
         "special_statuses",
+        "required_languages_raw",
+        "required_tests_raw",
+        "benefits_raw",
     }
 )
 
@@ -89,6 +92,36 @@ def extract_selectors_map(schema_dict: dict[str, Any]) -> dict[str, str]:
     return selectors
 
 
+def extract_required_fields(schema_dict: dict[str, Any]) -> set[str] | None:
+    """Returns required field names when any field spec explicitly declares `required`.
+
+    Returns None for legacy templates without `required` flags so Gate 2 falls
+    back to evaluating all non-container fields.
+    """
+    has_required_flag = False
+    required: set[str] = set()
+
+    for block_key in ("selectors", "fields"):
+        block = schema_dict.get(block_key)
+        if isinstance(block, dict):
+            for k, v in block.items():
+                if isinstance(v, dict) and isinstance(v.get("required"), bool):
+                    has_required_flag = True
+                    if v["required"]:
+                        required.add(k)
+        elif isinstance(block, list):
+            prefix = "sel" if block_key == "selectors" else "field"
+            for i, item in enumerate(block):
+                if isinstance(item, dict) and isinstance(item.get("required"), bool):
+                    has_required_flag = True
+                    if item["required"]:
+                        required.add(item.get("name", f"{prefix}_{i}"))
+
+    if not has_required_flag or not required:
+        return None
+    return required
+
+
 def evaluate_gate_1_container(soup: BeautifulSoup, selectors: dict[str, str]) -> bool:
     """Gate 1: Verifies that the container or primary selector exists in DOM."""
     container_sel = None
@@ -121,14 +154,23 @@ def evaluate_gate_1_container(soup: BeautifulSoup, selectors: dict[str, str]) ->
 
 
 def evaluate_gate_2_coverage(
-    soup: BeautifulSoup, selectors: dict[str, str]
+    soup: BeautifulSoup,
+    selectors: dict[str, str],
+    required_fields: set[str] | frozenset[str] | None = None,
 ) -> tuple[bool, list[str]]:
-    """Gate 2: Verifies that >= 80% of candidate fields extract non-empty values."""
-    eval_fields = {
+    """Gate 2: Verifies that >= 80% of required (or legacy candidate) fields extract non-empty values."""
+    non_container_fields = {
         k: sel for k, sel in selectors.items() if k not in CONTAINER_SELECTOR_KEYS
     }
+    if required_fields is not None:
+        eval_fields = {
+            k: sel for k, sel in non_container_fields.items() if k in required_fields
+        }
+    else:
+        eval_fields = non_container_fields
+
     if not eval_fields:
-        eval_fields = selectors
+        eval_fields = non_container_fields or selectors
 
     extracted_texts: list[str] = []
     non_empty_count = 0
@@ -175,6 +217,7 @@ def extract_first_value(context: BeautifulSoup | Any, field_name: str, sel: str)
         if field_name in {
             "card_link",
             "application_link",
+            "application_url_candidate",
             "link",
             "url",
         } and node.has_attr("href"):
@@ -248,8 +291,9 @@ def match_template_deterministic(
         if not evaluate_gate_1_container(parsed_soup, selectors):
             continue
 
+        required_fields = extract_required_fields(schema)
         gate_2_passed, extracted_texts = evaluate_gate_2_coverage(
-            parsed_soup, selectors
+            parsed_soup, selectors, required_fields=required_fields
         )
         if not gate_2_passed:
             continue

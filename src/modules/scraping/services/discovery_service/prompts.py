@@ -37,6 +37,16 @@ Your task is to analyze the skeletonized DOM of an opportunity detail page and g
 6. tab_container_selector: CSS selector for tab container elements if present.
 7. has_multi_page: True if the article is split across multiple paginated sub-pages.
 8. subpage_pagination_selector: CSS selector for next sub-page pagination links if present.
+9. min_gpa_selector: Optional CSS selector for the minimum GPA / academic score requirement if present as a distinct DOM element; null otherwise.
+10. age_requirement_selector: Optional CSS selector for the age requirement field if present as a distinct DOM element; null otherwise.
+11. gender_requirement_selector: Optional CSS selector for the gender eligibility requirement if present as a distinct DOM element; null otherwise.
+12. country_scope_selector: Optional CSS selector for the eligible country / nationality scope field if present as a distinct DOM element; null otherwise.
+13. requires_completed_degree_selector: Optional CSS selector for the completed degree requirement if present as a distinct DOM element; null otherwise.
+14. experience_requirement_selector: Optional CSS selector for the work/research experience requirement if present as a distinct DOM element; null otherwise.
+15. required_languages_selector: Optional CSS selector for the required languages list/element if present as a distinct DOM element; null otherwise.
+16. required_tests_selector: Optional CSS selector for required standardized tests (e.g. IELTS, TOEFL, GRE) if present as a distinct DOM element; null otherwise.
+17. funding_type_selector: Optional CSS selector for the funding type/coverage label (e.g. fully funded, partial) if present as a distinct DOM element; null otherwise.
+18. benefits_selector: Optional CSS selector for the scholarship benefits list/element if present as a distinct DOM element; null otherwise.
 """
 
 

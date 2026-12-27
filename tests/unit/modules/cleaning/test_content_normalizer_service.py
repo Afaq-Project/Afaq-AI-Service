@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from src.modules.cleaning.models import (
     ApplicationUrlDecision,
+    FieldDiagnostic,
     InputClassification,
     Phase2Assessment,
     RawRecordMetadata,
@@ -271,3 +272,296 @@ class TestContentNormalizerService:
         assert res.status == "unchanged_ambiguous"
         assert res.normalized_date is None
         assert res.raw_value == "2027-02-30T12:00:00Z"
+
+    def test_parse_gpa_valid_scales_digits_and_softness(self) -> None:
+        diags: list[FieldDiagnostic] = []
+        assert self.service.parse_gpa("3.5/4.0", diags) == (
+            Decimal("3.50"),
+            "OUT_OF_4",
+            Decimal("87.50"),
+            True,
+        )
+        assert self.service.parse_gpa("4.0/5.0 preferred", diags) == (
+            Decimal("4.00"),
+            "OUT_OF_5",
+            Decimal("80.00"),
+            False,
+        )
+        assert self.service.parse_gpa("85%", diags) == (
+            Decimal("85.00"),
+            "OUT_OF_100",
+            Decimal("85.00"),
+            True,
+        )
+        assert self.service.parse_gpa("100/100", diags) == (
+            Decimal("100.00"),
+            "OUT_OF_100",
+            Decimal("100.00"),
+            True,
+        )
+        assert self.service.parse_gpa("٣٫٥/٤", diags) == (
+            Decimal("3.50"),
+            "OUT_OF_4",
+            Decimal("87.50"),
+            True,
+        )
+        assert self.service.parse_gpa("۳٫۵/۴ يفضل", diags) == (
+            Decimal("3.50"),
+            "OUT_OF_4",
+            Decimal("87.50"),
+            False,
+        )
+        assert self.service.parse_gpa("٨٥٪", diags) == (
+            Decimal("85.00"),
+            "OUT_OF_100",
+            Decimal("85.00"),
+            True,
+        )
+        assert self.service.parse_gpa("3.3/4.0 recommended", diags) == (
+            Decimal("3.30"),
+            "OUT_OF_4",
+            Decimal("82.50"),
+            False,
+        )
+        assert self.service.parse_gpa("3.5 on a 4.0 scale", diags) == (
+            Decimal("3.50"),
+            "OUT_OF_4",
+            Decimal("87.50"),
+            True,
+        )
+        assert self.service.parse_gpa(None, diags) == (None, None, None, True)
+        assert diags == []
+
+    def test_parse_gpa_ambiguous_or_out_of_bounds(self) -> None:
+        for bad in (
+            "3.5",
+            "85",
+            "4.5/4.0",
+            "-1/100",
+            "3.5/7.0",
+            "105%",
+            "3.0/4.0 or 80%",
+        ):
+            diags: list[FieldDiagnostic] = []
+            assert self.service.parse_gpa(bad, diags) == (None, None, None, True)
+            assert len(diags) == 1
+            assert diags[0].field_name == "min_gpa"
+            assert diags[0].status == "unchanged_ambiguous"
+
+    def test_parse_tests_or_groups_arabic_digits_and_invalid_items(self) -> None:
+        diags: list[FieldDiagnostic] = []
+        parsed = self.service.parse_tests(
+            [
+                "IELTS 6.5 or TOEFL iBT 90",
+                "GRE 310",
+                "آيلتس ٦٫٥ أو توفل ٩٠",
+                "SAT 1200 / ACT 25",
+                "IELTS 6.3",
+                "PTE Academic 58 (optional)",
+                "no test required",
+                "GMAT required",
+            ],
+            diags,
+        )
+
+        assert [
+            (p.raw_test_name, p.min_score, p.alternative_group, p.is_mandatory)
+            for p in parsed
+        ] == [
+            ("IELTS", Decimal("6.5"), 1, True),
+            ("TOEFL iBT", Decimal("90"), 1, True),
+            ("GRE", Decimal("310"), 0, True),
+            ("آيلتس", Decimal("6.5"), 2, True),
+            ("توفل", Decimal("90"), 2, True),
+            ("SAT", Decimal("1200"), 3, True),
+            ("ACT", Decimal("25"), 3, True),
+            ("IELTS", Decimal("6.3"), 0, True),
+            ("PTE Academic", Decimal("58"), 0, False),
+        ]
+        assert any(
+            d.field_name == "required_tests" and d.status == "unchanged_ambiguous"
+            for d in diags
+        )
+
+    def test_parse_languages_variants(self) -> None:
+        diags: list[FieldDiagnostic] = []
+        parsed = self.service.parse_languages(
+            [
+                "English (Advanced)",
+                "English - B2",
+                "Arabic Native",
+                "French (optional)",
+                "German (Intermediate, preferred)",
+                "الإنجليزية (متقدم)",
+                "اللغة العربية - اللغة الأم",
+                "Spanish",
+                "no language required",
+            ],
+            diags,
+        )
+        assert [
+            (p.raw_language, p.raw_proficiency_level, p.is_mandatory) for p in parsed
+        ] == [
+            ("English", "Advanced", True),
+            ("English", "B2", True),
+            ("Arabic", "Native", True),
+            ("French", None, False),
+            ("German", "Intermediate", False),
+            ("الإنجليزية", "متقدم", True),
+            ("العربية", "اللغة الأم", True),
+            ("Spanish", None, True),
+        ]
+        assert diags == []
+
+    def test_parse_age_bounds_valid_and_invalid(self) -> None:
+        assert self.service.parse_age_bounds("under 30") == (None, 30)
+        assert self.service.parse_age_bounds("18-25") == (18, 25)
+        assert self.service.parse_age_bounds("between 18 and 30") == (18, 30)
+        assert self.service.parse_age_bounds("أقل من 35 عاماً") == (None, 35)
+        assert self.service.parse_age_bounds("بين ١٨ و٣٠") == (18, 30)
+        assert self.service.parse_age_bounds("18+") == (18, None)
+
+        no_limit_diags: list[FieldDiagnostic] = []
+        assert self.service.parse_age_bounds("no age limit", no_limit_diags) == (
+            None,
+            None,
+        )
+        assert no_limit_diags == []
+
+        for bad in ("35-20", "35..20", "under 150", "-5 to 25", "young adults"):
+            diags: list[FieldDiagnostic] = []
+            assert self.service.parse_age_bounds(bad, diags) == (None, None)
+            assert len(diags) == 1
+            assert diags[0].field_name == "age_bounds"
+            assert diags[0].status == "unchanged_ambiguous"
+
+    def test_parse_gender_strict_single_gender_only(self) -> None:
+        assert self.service.parse_gender("female only") == "FEMALE"
+        assert self.service.parse_gender("women only") == "FEMALE"
+        assert self.service.parse_gender("للإناث فقط") == "FEMALE"
+        assert self.service.parse_gender("male only") == "MALE"
+        assert self.service.parse_gender("للذكور فقط") == "MALE"
+
+        for inclusive in (
+            "open to all genders",
+            "all genders",
+            "men and women",
+            "للجنسين",
+            "not female only",
+            "encourages women to apply",
+            "female and male only",
+            None,
+            "",
+        ):
+            assert self.service.parse_gender(inclusive) is None
+
+    def test_parse_country_scope_and_completed_degree(self) -> None:
+        assert self.service.parse_country_scope("citizens only") == "NATIONALITY_ONLY"
+        assert (
+            self.service.parse_country_scope("nationality only") == "NATIONALITY_ONLY"
+        )
+        assert self.service.parse_country_scope("للمواطنين فقط") == "NATIONALITY_ONLY"
+        assert self.service.parse_country_scope("residents only") == "RESIDENCE_ONLY"
+        assert self.service.parse_country_scope("residence only") == "RESIDENCE_ONLY"
+        assert self.service.parse_country_scope("للمقيمين فقط") == "RESIDENCE_ONLY"
+        assert self.service.parse_country_scope("citizens or residents") == "EITHER"
+        assert self.service.parse_country_scope(None) == "EITHER"
+        assert self.service.parse_country_scope("") == "EITHER"
+
+        assert self.service.parse_requires_completed_degree("yes") is True
+        assert (
+            self.service.parse_requires_completed_degree("must have completed degree")
+            is True
+        )
+        assert (
+            self.service.parse_requires_completed_degree("حاصل على درجة مكتملة") is True
+        )
+        assert self.service.parse_requires_completed_degree("no") is False
+        assert (
+            self.service.parse_requires_completed_degree("final year students") is False
+        )
+        assert self.service.parse_requires_completed_degree("لا يشترط التخرج") is False
+        assert self.service.parse_requires_completed_degree(None) is None
+        assert self.service.parse_requires_completed_degree("see portal") is None
+
+    def test_parse_experience_months(self) -> None:
+        assert self.service.parse_experience_months("2 years") == 24
+        assert self.service.parse_experience_months("6 months") == 6
+        assert self.service.parse_experience_months("سنتين") == 24
+        assert self.service.parse_experience_months("1.5 years") == 18
+        assert self.service.parse_experience_months("1 year and 6 months") == 18
+        assert self.service.parse_experience_months("2-5 years") == 24
+        assert self.service.parse_experience_months("٣ سنوات و ٦ أشهر") == 42
+        assert self.service.parse_experience_months("no experience required") == 0
+        assert self.service.parse_experience_months(None) is None
+
+        diags: list[FieldDiagnostic] = []
+        assert self.service.parse_experience_months("-2 years", diags) is None
+        assert any(
+            d.field_name == "min_experience_months"
+            and d.status == "unchanged_ambiguous"
+            for d in diags
+        )
+
+    def test_parse_funding_type_and_benefits_excludes_negations(self) -> None:
+        assert self.service.parse_funding_type_and_benefits("fully funded", None) == (
+            "FULL",
+            [],
+        )
+        assert self.service.parse_funding_type_and_benefits("تمويل جزئي", None) == (
+            "PARTIAL",
+            [],
+        )
+        assert self.service.parse_funding_type_and_benefits("tuition only", None) == (
+            "TUITION_ONLY",
+            [],
+        )
+        assert self.service.parse_funding_type_and_benefits("self-funded", None) == (
+            "SELF_FUNDED",
+            [],
+        )
+
+        diags: list[FieldDiagnostic] = []
+        assert self.service.parse_funding_type_and_benefits(
+            "not fully funded",
+            [
+                "Tuition and stipend covered, does not cover housing",
+                "Health insurance; travel not included",
+                "لا يشمل السكن، يشمل الرسوم الدراسية",
+                "stipend",
+            ],
+            diags,
+        ) == (None, ["HEALTH_INSURANCE", "STIPEND", "TUITION"])
+        assert any(
+            d.field_name == "funding_type" and d.status == "unchanged_ambiguous"
+            for d in diags
+        )
+
+    def test_eligibility_text_is_display_only_with_no_regex_extraction(self) -> None:
+        assessment = _make_assessment(
+            schema_version="1.1",
+            eligibility_text=(
+                "<p>GPA 3.5/4.0, female only, under 30, IELTS 6.5, "
+                "2 years experience, full scholarship, citizens only, housing covered.</p>"
+            ),
+        )
+        draft = self.service.normalize(assessment)
+
+        assert draft.eligibility_text == (
+            "GPA 3.5/4.0, female only, under 30, IELTS 6.5, "
+            "2 years experience, full scholarship, citizens only, housing covered."
+        )
+        assert draft.min_gpa_raw is None
+        assert draft.min_gpa_scale is None
+        assert draft.min_gpa_normalized is None
+        assert draft.gpa_is_strict is True
+        assert draft.min_age is None
+        assert draft.max_age is None
+        assert draft.allowed_gender is None
+        assert draft.country_scope_type == "EITHER"
+        assert draft.requires_completed_degree is None
+        assert draft.min_experience_months is None
+        assert draft.parsed_languages == []
+        assert draft.parsed_tests == []
+        assert draft.funding_type is None
+        assert draft.benefits == []

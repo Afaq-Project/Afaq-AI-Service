@@ -177,6 +177,46 @@ class DetailTemplateDiscoveryOutput(BaseModel):
         default=None,
         description="CSS selector for next sub-page links if multi-page is detected",
     )
+    min_gpa_selector: str | None = Field(
+        default=None,
+        description="Optional CSS selector for minimum GPA requirement if distinct in DOM",
+    )
+    age_requirement_selector: str | None = Field(
+        default=None,
+        description="Optional CSS selector for age requirement if distinct in DOM",
+    )
+    gender_requirement_selector: str | None = Field(
+        default=None,
+        description="Optional CSS selector for gender requirement if distinct in DOM",
+    )
+    country_scope_selector: str | None = Field(
+        default=None,
+        description="Optional CSS selector for country/nationality scope if distinct in DOM",
+    )
+    requires_completed_degree_selector: str | None = Field(
+        default=None,
+        description="Optional CSS selector for completed degree requirement if distinct in DOM",
+    )
+    experience_requirement_selector: str | None = Field(
+        default=None,
+        description="Optional CSS selector for experience requirement if distinct in DOM",
+    )
+    required_languages_selector: str | None = Field(
+        default=None,
+        description="Optional CSS selector for required languages list if distinct in DOM",
+    )
+    required_tests_selector: str | None = Field(
+        default=None,
+        description="Optional CSS selector for required standardized tests if distinct in DOM",
+    )
+    funding_type_selector: str | None = Field(
+        default=None,
+        description="Optional CSS selector for funding type label if distinct in DOM",
+    )
+    benefits_selector: str | None = Field(
+        default=None,
+        description="Optional CSS selector for benefits list if distinct in DOM",
+    )
 
 
 def assert_opportunity_relevance(

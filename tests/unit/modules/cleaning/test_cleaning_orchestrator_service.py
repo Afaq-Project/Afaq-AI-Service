@@ -941,3 +941,111 @@ class TestCleaningOrchestratorService:
         assert summary is not None
         assert summary.complete_count == 1
         assert repo.lock_release_calls == [op_id]
+
+    async def test_v1_1_end_to_end_pipeline_populates_structured_fields_and_version(
+        self,
+    ) -> None:
+        import json
+        from decimal import Decimal
+
+        op_id = uuid4()
+        ielts_id = uuid4()
+        toefl_id = uuid4()
+        lang_en_id = uuid4()
+        prof_adv_id = uuid4()
+
+        payload_json = json.dumps(
+            {
+                "schema_version": "1.1",
+                "title": "Afaq V1.1 Fellowship",
+                "description": "Full graduate fellowship with structured criteria.",
+                "provider_institution_name": "Oxford University",
+                "source_url": "https://portal.example.test/grants/v1-1",
+                "eligibility_text": "<p>Display only eligibility summary.</p>",
+                "min_gpa_raw": "٣٫٥/٤ يفضل",
+                "age_requirement_raw": "between 18 and 30",
+                "gender_requirement_raw": "women only",
+                "country_scope_raw": "citizens only",
+                "requires_completed_degree_raw": "yes",
+                "experience_requirement_raw": "سنتين",
+                "required_languages_raw": ["English (Advanced)"],
+                "required_tests_raw": ["IELTS 6.5 or TOEFL iBT 90"],
+                "funding_type_raw": "fully funded",
+                "benefits_raw": ["tuition", "stipend", "does not cover housing"],
+            }
+        )
+        rec = _make_claimed_record(operation_id=op_id, raw_payload=payload_json)  # type: ignore[arg-type]
+        repo = _FakeCleaningRepository(records=[rec], concurrency_limit=1)
+
+        async def load_v1_1_snapshot() -> ReferenceDataSnapshot:
+            return ReferenceDataSnapshot(
+                languages_master=[
+                    {
+                        "id": lang_en_id,
+                        "iso_code": "en",
+                        "name_en": "English",
+                        "name_ar": "الإنجليزية",
+                    }
+                ],
+                proficiency_levels=[
+                    {"id": prof_adv_id, "name_en": "Advanced", "name_ar": "متقدم"}
+                ],
+                standardized_tests=[
+                    {
+                        "id": ielts_id,
+                        "name_en": "IELTS",
+                        "name_ar": "آيلتس",
+                        "min_score": Decimal("0"),
+                        "max_score": Decimal("9"),
+                        "score_step": Decimal("0.5"),
+                    },
+                    {
+                        "id": toefl_id,
+                        "name_en": "TOEFL iBT",
+                        "name_ar": "توفل",
+                        "min_score": Decimal("0"),
+                        "max_score": Decimal("120"),
+                        "score_step": Decimal("1"),
+                    },
+                ],
+            )
+
+        repo.load_reference_snapshot = load_v1_1_snapshot  # type: ignore[method-assign]
+        orchestrator = _make_orchestrator(repo)
+
+        summary = await orchestrator.trigger_operation_cleaning(
+            op_id, TriggerSource.SCRAPE_COMPLETION_HOOK
+        )
+
+        assert summary is not None
+        assert summary.complete_count == 1
+        assert len(repo.finalize_opportunity_calls) == 1
+        cmd = repo.finalize_opportunity_calls[0]
+        assert cmd.input_contract_version == "1.1"
+        draft = cmd.bundle.matched_draft
+        assert draft.eligibility_text == "Display only eligibility summary."
+        assert draft.min_gpa_raw == Decimal("3.50")
+        assert draft.min_gpa_scale == "OUT_OF_4"
+        assert draft.min_gpa_normalized == Decimal("87.50")
+        assert draft.gpa_is_strict is False
+        assert draft.min_age == 18
+        assert draft.max_age == 30
+        assert draft.allowed_gender == "FEMALE"
+        assert draft.country_scope_type == "NATIONALITY_ONLY"
+        assert draft.requires_completed_degree is True
+        assert draft.min_experience_months == 24
+        assert draft.funding_type == "FULL"
+        assert draft.benefits == ["STIPEND", "TUITION"]
+        assert draft.required_languages == [
+            {
+                "language_id": str(lang_en_id),
+                "min_proficiency_level_id": str(prof_adv_id),
+                "is_mandatory": True,
+            }
+        ]
+        assert draft.required_tests is not None
+        assert {item["test_id"] for item in draft.required_tests} == {
+            str(ielts_id),
+            str(toefl_id),
+        }
+        assert {item["alternative_group"] for item in draft.required_tests} == {1}

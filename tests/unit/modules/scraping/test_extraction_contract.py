@@ -6,6 +6,7 @@ from pydantic import ValidationError
 from src.modules.scraping.extraction_contract import (
     LEVEL2_ALLOWED_FIELDS,
     MAX_TEXT_FIELD_LENGTH,
+    RAW_OPPORTUNITY_PAYLOAD_VERSION,
     Level1TemplateContract,
     Level2TemplateContract,
     RawOpportunityPayload,
@@ -13,12 +14,23 @@ from src.modules.scraping.extraction_contract import (
 
 
 def test_raw_payload_defaults_and_forbid_unknown():
+    assert RAW_OPPORTUNITY_PAYLOAD_VERSION == "1.1"
     payload = RawOpportunityPayload(
-        source_url="https://example.com", schema_version="1.0"
+        source_url="https://example.com", schema_version="1.1"
     )
-    assert payload.schema_version == "1.0"
+    assert payload.schema_version == "1.1"
     assert payload.title is None
     assert payload.eligible_countries == []
+    assert payload.min_gpa_raw is None
+    assert payload.age_requirement_raw is None
+    assert payload.gender_requirement_raw is None
+    assert payload.country_scope_raw is None
+    assert payload.requires_completed_degree_raw is None
+    assert payload.experience_requirement_raw is None
+    assert payload.required_languages_raw == []
+    assert payload.required_tests_raw == []
+    assert payload.funding_type_raw is None
+    assert payload.benefits_raw == []
     assert payload.source_url == "https://example.com"
 
     # extra="forbid" remains strict: unknown fields are rejected.
@@ -46,35 +58,37 @@ def test_raw_payload_rejects_omitted_schema_version():
         RawOpportunityPayload.model_validate({"source_url": "https://example.com"})
 
 
-def test_raw_payload_schema_version_is_literal_1_0_and_rejects_unsupported_versions():
+def test_raw_payload_schema_version_accepts_1_0_and_1_1_and_rejects_others():
     field = RawOpportunityPayload.model_fields["schema_version"]
-    assert field.annotation == Literal["1.0"]
+    assert field.annotation == Literal["1.0", "1.1"]
     assert field.is_required()
 
-    # Explicit "1.0" is accepted.
-    payload = RawOpportunityPayload(
-        source_url="https://example.com", schema_version="1.0"
-    )
-    assert payload.schema_version == "1.0"
-    validated = RawOpportunityPayload.model_validate(
-        {"source_url": "https://example.com", "schema_version": "1.0"}
-    )
-    assert validated.schema_version == "1.0"
+    for supported in ("1.0", "1.1"):
+        payload = RawOpportunityPayload(
+            source_url="https://example.com", schema_version=supported
+        )
+        assert payload.schema_version == supported
+        validated = RawOpportunityPayload.model_validate(
+            {"source_url": "https://example.com", "schema_version": supported}
+        )
+        assert validated.schema_version == supported
 
     # Any unsupported schema version is rejected.
     for unsupported in (
         "2.0",
-        "1.1",
+        "1.2",
         "0.9",
         "1",
         "1.0.0",
         "1.0 ",
         " 1.0",
+        "1.1 ",
         "",
         "latest",
         None,
         1,
         1.0,
+        1.1,
         True,
     ):
         with pytest.raises(ValidationError):
@@ -104,6 +118,44 @@ def test_level2_allowed_fields_matches_payload():
 
     # No unknown fields are admitted.
     assert LEVEL2_ALLOWED_FIELDS == expected
+    new_v1_1_fields = {
+        "min_gpa_raw",
+        "age_requirement_raw",
+        "gender_requirement_raw",
+        "country_scope_raw",
+        "requires_completed_degree_raw",
+        "experience_requirement_raw",
+        "required_languages_raw",
+        "required_tests_raw",
+        "funding_type_raw",
+        "benefits_raw",
+    }
+    assert new_v1_1_fields <= LEVEL2_ALLOWED_FIELDS
+
+
+def test_level2_template_accepts_v1_1_fields_with_required_flags():
+    tpl = Level2TemplateContract(
+        fields={
+            "title": {"selector": "h1", "extraction": "text", "required": True},
+            "min_gpa_raw": {
+                "selector": ".gpa",
+                "extraction": "text",
+                "required": False,
+            },
+            "required_languages_raw": {
+                "selector": ".languages li",
+                "extraction": "list",
+                "required": False,
+            },
+            "benefits_raw": {
+                "selector": ".benefits li",
+                "extraction": "list",
+                "required": False,
+            },
+        }
+    )
+    assert tpl.fields["title"].required is True
+    assert tpl.fields["min_gpa_raw"].required is False
 
 
 def test_level2_template_rejects_unknown_field():
@@ -136,6 +188,13 @@ _TEXTUAL_OPTIONAL_FIELDS = (
     "funding_currency_raw",
     "funding_description",
     "deadline_raw",
+    "min_gpa_raw",
+    "age_requirement_raw",
+    "gender_requirement_raw",
+    "country_scope_raw",
+    "requires_completed_degree_raw",
+    "experience_requirement_raw",
+    "funding_type_raw",
 )
 
 _TEXTUAL_LIST_FIELDS = (
@@ -144,6 +203,9 @@ _TEXTUAL_LIST_FIELDS = (
     "education_levels",
     "majors",
     "special_statuses",
+    "required_languages_raw",
+    "required_tests_raw",
+    "benefits_raw",
 )
 
 

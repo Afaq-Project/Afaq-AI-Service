@@ -359,7 +359,7 @@ async def _extract_single_listing_payload(
     ):
         extracted_data.pop(_k, None)
     extracted_data["schema_version"] = RAW_OPPORTUNITY_PAYLOAD_VERSION
-    RawOpportunityPayload.model_validate(extracted_data)
+    extracted_data = RawOpportunityPayload.model_validate(extracted_data).model_dump()
 
     lang_res = language_classifier.classify_opportunity(
         title=extracted_data.get("title"),

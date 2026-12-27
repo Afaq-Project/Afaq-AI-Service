@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import copy
+from decimal import Decimal
 from uuid import uuid4
 
 from src.modules.cleaning.exceptions import ERR_CLEANING_ALIAS_CONFLICT
 from src.modules.cleaning.models import (
     NormalizedOpportunityDraft,
+    ParsedLanguageRequirement,
+    ParsedTestRequirement,
     ReferenceDataSnapshot,
 )
 from src.modules.cleaning.services.reference_matcher_service import (
@@ -272,3 +275,190 @@ class TestReferenceMatcherService:
             if d.status == "ambiguous" and d.error_code == ERR_CLEANING_ALIAS_CONFLICT
         }
         assert {"institution", "city"} <= ambiguous_fields
+
+    def test_standardized_tests_matching_or_groups_and_score_validation(self) -> None:
+        ielts_id = uuid4()
+        toefl_id = uuid4()
+        snapshot = ReferenceDataSnapshot(
+            standardized_tests=[
+                {
+                    "id": ielts_id,
+                    "name_en": "IELTS",
+                    "name_ar": "آيلتس",
+                    "min_score": Decimal("0"),
+                    "max_score": Decimal("9"),
+                    "score_step": Decimal("0.5"),
+                },
+                {
+                    "id": toefl_id,
+                    "name_en": "TOEFL iBT",
+                    "name_ar": "توفل",
+                    "min_score": Decimal("0"),
+                    "max_score": Decimal("120"),
+                    "score_step": Decimal("1"),
+                },
+            ]
+        )
+        draft = NormalizedOpportunityDraft(
+            title="Scholarship",
+            description="Graduate fellowship",
+            source_url="https://portal.example.org/grants/5",
+            provider_institution_name="KSU",
+            parsed_tests=[
+                ParsedTestRequirement(
+                    raw_test_name="IELTS",
+                    min_score=Decimal("6.5"),
+                    alternative_group=1,
+                    is_mandatory=True,
+                ),
+                ParsedTestRequirement(
+                    raw_test_name="TOEFL iBT",
+                    min_score=Decimal("90"),
+                    alternative_group=1,
+                    is_mandatory=True,
+                ),
+                ParsedTestRequirement(
+                    raw_test_name="IELTS",
+                    min_score=Decimal("6.3"),
+                    alternative_group=0,
+                    is_mandatory=True,
+                ),
+                ParsedTestRequirement(
+                    raw_test_name="IELTS",
+                    min_score=Decimal("10.0"),
+                    alternative_group=0,
+                    is_mandatory=True,
+                ),
+                ParsedTestRequirement(
+                    raw_test_name="Unknown Test",
+                    min_score=Decimal("50"),
+                    alternative_group=0,
+                    is_mandatory=True,
+                ),
+            ],
+        )
+
+        matched = self.service.match_all(draft, snapshot)
+
+        assert matched.required_tests is not None
+        assert len(matched.required_tests) == 2
+        assert matched.required_tests == sorted(
+            [
+                {
+                    "test_id": str(ielts_id),
+                    "min_score": 6.5,
+                    "alternative_group": 1,
+                    "is_mandatory": True,
+                },
+                {
+                    "test_id": str(toefl_id),
+                    "min_score": 90.0,
+                    "alternative_group": 1,
+                    "is_mandatory": True,
+                },
+            ],
+            key=lambda item: (item["alternative_group"], item["test_id"]),
+        )
+        excluded_diags = [
+            d
+            for d in matched.diagnostics
+            if d.field_name == "required_tests" and d.status == "invalid_excluded"
+        ]
+        assert len(excluded_diags) == 3
+
+    def test_required_languages_paired_with_proficiency_levels(self) -> None:
+        lang_ar_id = uuid4()
+        lang_fr_id = uuid4()
+        prof_b2_id = uuid4()
+        prof_adv_id = uuid4()
+        snapshot = ReferenceDataSnapshot(
+            languages_master=[
+                {
+                    "id": self.language_en_id,
+                    "iso_code": "en",
+                    "name_en": "English",
+                    "name_ar": "الإنجليزية",
+                },
+                {
+                    "id": lang_fr_id,
+                    "iso_code": "fr",
+                    "name_en": "French",
+                    "name_ar": "الفرنسية",
+                },
+                {
+                    "id": lang_ar_id,
+                    "iso_code": "ar",
+                    "name_en": "Arabic",
+                    "name_ar": "العربية",
+                },
+            ],
+            proficiency_levels=[
+                {
+                    "id": prof_b2_id,
+                    "name_en": "B2",
+                    "name_ar": "فوق المتوسط",
+                    "sort_order": 4,
+                },
+                {
+                    "id": prof_adv_id,
+                    "name_en": "Advanced",
+                    "name_ar": "متقدم",
+                    "sort_order": 5,
+                },
+            ],
+        )
+        draft = NormalizedOpportunityDraft(
+            title="Scholarship",
+            description="Graduate fellowship",
+            source_url="https://portal.example.org/grants/6",
+            provider_institution_name="KSU",
+            parsed_languages=[
+                ParsedLanguageRequirement(
+                    raw_language="English",
+                    raw_proficiency_level="B2",
+                    is_mandatory=True,
+                ),
+                ParsedLanguageRequirement(
+                    raw_language="French",
+                    raw_proficiency_level="متقدم",
+                    is_mandatory=True,
+                ),
+                ParsedLanguageRequirement(
+                    raw_language="Arabic",
+                    raw_proficiency_level="UnknownLevel",
+                    is_mandatory=False,
+                ),
+                ParsedLanguageRequirement(
+                    raw_language="Klingon",
+                    raw_proficiency_level="Advanced",
+                    is_mandatory=True,
+                ),
+            ],
+        )
+
+        matched = self.service.match_all(draft, snapshot)
+
+        assert matched.required_languages == sorted(
+            [
+                {
+                    "language_id": str(self.language_en_id),
+                    "min_proficiency_level_id": str(prof_b2_id),
+                    "is_mandatory": True,
+                },
+                {
+                    "language_id": str(lang_fr_id),
+                    "min_proficiency_level_id": str(prof_adv_id),
+                    "is_mandatory": True,
+                },
+                {
+                    "language_id": str(lang_ar_id),
+                    "min_proficiency_level_id": None,
+                    "is_mandatory": False,
+                },
+            ],
+            key=lambda item: item["language_id"],
+        )
+        assert any(
+            d.field_name == "required_languages" and d.status == "invalid_excluded"
+            for d in matched.diagnostics
+        )

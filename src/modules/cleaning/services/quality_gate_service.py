@@ -25,6 +25,19 @@ _CRITICAL_TEXT_FIELDS = (
     "provider_institution_name",
 )
 _MIN_GREGORIAN_YEAR = 1900
+_GPA_SCALE_MAX: dict[str, Decimal] = {
+    "OUT_OF_4": Decimal("4"),
+    "OUT_OF_5": Decimal("5"),
+    "OUT_OF_100": Decimal("100"),
+}
+_VALID_GENDERS = frozenset({"MALE", "FEMALE"})
+_VALID_COUNTRY_SCOPES = frozenset({"NATIONALITY_ONLY", "RESIDENCE_ONLY", "EITHER"})
+_VALID_FUNDING_TYPES = frozenset({"FULL", "PARTIAL", "TUITION_ONLY", "SELF_FUNDED"})
+_VALID_BENEFITS = frozenset(
+    {"TUITION", "HOUSING", "TRAVEL", "STIPEND", "HEALTH_INSURANCE"}
+)
+_MAX_AGE = 120
+_MAX_EXPERIENCE_MONTHS = 32767
 
 
 class QualityGateService:
@@ -162,7 +175,157 @@ class QualityGateService:
                 )
             )
 
+        self._sanitize_gpa_triplet(matched, updates, diagnostics)
+        self._sanitize_age_bounds(matched, updates, diagnostics)
+        self._sanitize_experience_and_enums(matched, updates, diagnostics)
+
         return matched.model_copy(update=updates) if updates else matched
+
+    @staticmethod
+    def _sanitize_gpa_triplet(
+        matched: MatchedOpportunityDraft,
+        updates: dict[str, Any],
+        diagnostics: list[FieldDiagnostic],
+    ) -> None:
+        raw = matched.min_gpa_raw
+        scale = matched.min_gpa_scale
+        norm = matched.min_gpa_normalized
+        if raw is None and scale is None and norm is None:
+            return
+
+        valid = False
+        if (
+            raw is not None
+            and scale is not None
+            and norm is not None
+            and scale in _GPA_SCALE_MAX
+            and raw.is_finite()
+            and norm.is_finite()
+            and Decimal("0") <= norm <= Decimal("100")
+            and Decimal("0") <= raw <= _GPA_SCALE_MAX[scale]
+        ):
+            valid = True
+
+        if not valid:
+            updates["min_gpa_raw"] = None
+            updates["min_gpa_scale"] = None
+            updates["min_gpa_normalized"] = None
+            diagnostics.append(
+                FieldDiagnostic(
+                    field_name="min_gpa",
+                    status="invalid_excluded",
+                    message="GPA triplet failed chk_opp_min_gpa_triplet / chk_opp_min_gpa_normalized",
+                )
+            )
+
+    @staticmethod
+    def _sanitize_age_bounds(
+        matched: MatchedOpportunityDraft,
+        updates: dict[str, Any],
+        diagnostics: list[FieldDiagnostic],
+    ) -> None:
+        min_age = matched.min_age
+        max_age = matched.max_age
+        if min_age is not None and not (0 <= min_age <= _MAX_AGE):
+            min_age = None
+            updates["min_age"] = None
+            diagnostics.append(
+                FieldDiagnostic(
+                    field_name="min_age",
+                    status="invalid_excluded",
+                    message="min_age outside [0, 120] excluded (chk_opp_age_bounds)",
+                )
+            )
+        if max_age is not None and not (0 <= max_age <= _MAX_AGE):
+            max_age = None
+            updates["max_age"] = None
+            diagnostics.append(
+                FieldDiagnostic(
+                    field_name="max_age",
+                    status="invalid_excluded",
+                    message="max_age outside [0, 120] excluded (chk_opp_age_bounds)",
+                )
+            )
+        if min_age is not None and max_age is not None and max_age < min_age:
+            updates["min_age"] = None
+            updates["max_age"] = None
+            diagnostics.append(
+                FieldDiagnostic(
+                    field_name="age_bounds",
+                    status="invalid_excluded",
+                    message="Inverted age bounds (max_age < min_age) excluded (chk_opp_age_bounds)",
+                )
+            )
+
+    @staticmethod
+    def _sanitize_experience_and_enums(
+        matched: MatchedOpportunityDraft,
+        updates: dict[str, Any],
+        diagnostics: list[FieldDiagnostic],
+    ) -> None:
+        if matched.min_experience_months is not None and not (
+            0 <= matched.min_experience_months <= _MAX_EXPERIENCE_MONTHS
+        ):
+            updates["min_experience_months"] = None
+            diagnostics.append(
+                FieldDiagnostic(
+                    field_name="min_experience_months",
+                    status="invalid_excluded",
+                    message="min_experience_months failed chk_opp_min_experience_months",
+                )
+            )
+
+        if matched.allowed_gender is not None and (
+            matched.allowed_gender not in _VALID_GENDERS
+        ):
+            updates["allowed_gender"] = None
+            diagnostics.append(
+                FieldDiagnostic(
+                    field_name="allowed_gender",
+                    status="invalid_excluded",
+                    message="Invalid allowed_gender enum value excluded",
+                )
+            )
+
+        if matched.country_scope_type not in _VALID_COUNTRY_SCOPES:
+            updates["country_scope_type"] = "EITHER"
+            diagnostics.append(
+                FieldDiagnostic(
+                    field_name="country_scope_type",
+                    status="invalid_excluded",
+                    message="Invalid country_scope_type enum value reset to EITHER",
+                )
+            )
+
+        if matched.funding_type is not None and (
+            matched.funding_type not in _VALID_FUNDING_TYPES
+        ):
+            updates["funding_type"] = None
+            diagnostics.append(
+                FieldDiagnostic(
+                    field_name="funding_type",
+                    status="invalid_excluded",
+                    message="Invalid funding_type enum value excluded",
+                )
+            )
+
+        if matched.benefits:
+            valid_benefits = sorted(
+                {token for token in matched.benefits if token in _VALID_BENEFITS}
+            )
+            if (
+                len(valid_benefits) != len(matched.benefits)
+                or valid_benefits != matched.benefits
+            ):
+                if len(valid_benefits) != len(set(matched.benefits)):
+                    diagnostics.append(
+                        FieldDiagnostic(
+                            field_name="benefits",
+                            status="invalid_excluded",
+                            message="Unsupported benefit token(s) excluded",
+                        )
+                    )
+                updates["benefits"] = valid_benefits
 
     @staticmethod
     def _is_valid_iso_currency(code: str) -> bool:
@@ -226,6 +389,44 @@ class QualityGateService:
             "special_status_ids": sorted(
                 str(uid) for uid in matched.special_status_ids
             ),
+            "min_gpa_raw": (
+                str(matched.min_gpa_raw) if matched.min_gpa_raw is not None else None
+            ),
+            "min_gpa_scale": matched.min_gpa_scale,
+            "min_gpa_normalized": (
+                str(matched.min_gpa_normalized)
+                if matched.min_gpa_normalized is not None
+                else None
+            ),
+            "gpa_is_strict": matched.gpa_is_strict,
+            "min_age": matched.min_age,
+            "max_age": matched.max_age,
+            "allowed_gender": matched.allowed_gender,
+            "country_scope_type": matched.country_scope_type,
+            "requires_completed_degree": matched.requires_completed_degree,
+            "min_experience_months": matched.min_experience_months,
+            "required_languages": (
+                sorted(
+                    matched.required_languages,
+                    key=lambda item: json.dumps(
+                        item, sort_keys=True, ensure_ascii=False
+                    ),
+                )
+                if matched.required_languages is not None
+                else None
+            ),
+            "required_tests": (
+                sorted(
+                    matched.required_tests,
+                    key=lambda item: json.dumps(
+                        item, sort_keys=True, ensure_ascii=False
+                    ),
+                )
+                if matched.required_tests is not None
+                else None
+            ),
+            "funding_type": matched.funding_type,
+            "benefits": sorted(set(matched.benefits)),
         }
         serialized = json.dumps(canonical, sort_keys=True, ensure_ascii=False)
         return hashlib.sha256(serialized.encode("utf-8")).hexdigest()

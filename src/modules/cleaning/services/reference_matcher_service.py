@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from difflib import SequenceMatcher
 from typing import Any
 from uuid import UUID
@@ -17,6 +18,8 @@ from src.modules.cleaning.models import (
     FieldDiagnostic,
     MatchedOpportunityDraft,
     NormalizedOpportunityDraft,
+    ParsedLanguageRequirement,
+    ParsedTestRequirement,
     ReferenceDataSnapshot,
 )
 
@@ -275,6 +278,73 @@ class LanguageMatcher(_BaseReferenceMatcher):
     alias_fields = ("iso_code", "name_en", "name_ar")
 
 
+class ProficiencyLevelMatcher(_BaseReferenceMatcher):
+    entity_type = "proficiency_level"
+    snapshot_attr = "proficiency_levels"
+    alias_fields = ("name_en", "name_ar")
+
+
+class StandardizedTestMatcher(_BaseReferenceMatcher):
+    entity_type = "standardized_test"
+    snapshot_attr = "standardized_tests"
+    alias_fields = ("name_en", "name_ar")
+
+    def validate_score(
+        self,
+        test_id: UUID,
+        score: Decimal,
+        snapshot: ReferenceDataSnapshot,
+    ) -> tuple[bool, str | None]:
+        """Validate score against min_score, max_score, and score_step using Decimal."""
+        if not score.is_finite():
+            return False, "Test score is not finite"
+
+        row = self._find_row_by_id(test_id, snapshot)
+        if row is None:
+            return False, "Matched standardized test row not found in snapshot"
+
+        min_score = self._to_decimal(row.get("min_score"))
+        max_score = self._to_decimal(row.get("max_score"))
+        score_step = self._to_decimal(row.get("score_step"))
+
+        if min_score is not None and score < min_score:
+            return False, f"Score {score} is below minimum {min_score}"
+        if max_score is not None and score > max_score:
+            return False, f"Score {score} exceeds maximum {max_score}"
+        if score_step is not None and score_step > Decimal("0"):
+            anchor = min_score if min_score is not None else Decimal("0")
+            if (score - anchor) % score_step != Decimal("0"):
+                return (
+                    False,
+                    f"Score {score} is not aligned with step {score_step}",
+                )
+        return True, None
+
+    @staticmethod
+    def _find_row_by_id(
+        test_id: UUID,
+        snapshot: ReferenceDataSnapshot,
+    ) -> dict[str, Any] | None:
+        for row in snapshot.standardized_tests:
+            raw_id = row.get("id")
+            if raw_id is None:
+                continue
+            row_id = raw_id if isinstance(raw_id, UUID) else UUID(str(raw_id))
+            if row_id == test_id:
+                return row
+        return None
+
+    @staticmethod
+    def _to_decimal(value: Any) -> Decimal | None:
+        if value is None:
+            return None
+        try:
+            dec = value if isinstance(value, Decimal) else Decimal(str(value))
+        except InvalidOperation:
+            return None
+        return dec if dec.is_finite() else None
+
+
 class ReferenceMatcherService:
     """Pure in-memory Phase 3b coordinator composing entity matcher strategies."""
 
@@ -291,6 +361,8 @@ class ReferenceMatcherService:
             OpportunityTypeMatcher(),
             SpecialStatusMatcher(),
             LanguageMatcher(),
+            ProficiencyLevelMatcher(),
+            StandardizedTestMatcher(),
         ]
         self._strategies: dict[str, EntityMatcherStrategy] = (
             dict(strategies)
@@ -348,6 +420,12 @@ class ReferenceMatcherService:
             match_results,
             diagnostics,
         )
+        required_tests = self._match_required_tests(
+            draft.parsed_tests, snapshot, match_results, diagnostics
+        )
+        required_languages = self._match_required_languages(
+            draft.parsed_languages, snapshot, match_results, diagnostics
+        )
 
         return MatchedOpportunityDraft(
             title=draft.title,
@@ -376,9 +454,157 @@ class ReferenceMatcherService:
             education_level_ids=education_level_ids,
             major_ids=major_ids,
             special_status_ids=special_status_ids,
+            min_gpa_raw=draft.min_gpa_raw,
+            min_gpa_scale=draft.min_gpa_scale,
+            min_gpa_normalized=draft.min_gpa_normalized,
+            gpa_is_strict=draft.gpa_is_strict,
+            min_age=draft.min_age,
+            max_age=draft.max_age,
+            allowed_gender=draft.allowed_gender,
+            country_scope_type=draft.country_scope_type,
+            requires_completed_degree=draft.requires_completed_degree,
+            min_experience_months=draft.min_experience_months,
+            required_languages=required_languages,
+            required_tests=required_tests,
+            funding_type=draft.funding_type,
+            benefits=draft.benefits,
             match_results=match_results,
             diagnostics=diagnostics,
         )
+
+    def _match_required_tests(
+        self,
+        parsed_tests: list[ParsedTestRequirement],
+        snapshot: ReferenceDataSnapshot,
+        match_results: list[EntityMatchResult],
+        diagnostics: list[FieldDiagnostic],
+    ) -> list[dict[str, Any]] | None:
+        if not parsed_tests:
+            return None
+
+        strategy = self._strategies["standardized_test"]
+        items: list[dict[str, Any]] = []
+        seen: set[tuple[str, float, int, bool]] = set()
+
+        for parsed in parsed_tests:
+            result = strategy.match(parsed.raw_test_name, snapshot)
+            match_results.append(result)
+            self._record_ambiguous_diagnostic(result, diagnostics)
+            if result.matched_id is None:
+                diagnostics.append(
+                    FieldDiagnostic(
+                        field_name="required_tests",
+                        status="invalid_excluded",
+                        message=f"Standardized test '{parsed.raw_test_name}' could not be matched",
+                    )
+                )
+                continue
+
+            if isinstance(strategy, StandardizedTestMatcher):
+                is_valid, reason = strategy.validate_score(
+                    result.matched_id, parsed.min_score, snapshot
+                )
+                if not is_valid:
+                    diagnostics.append(
+                        FieldDiagnostic(
+                            field_name="required_tests",
+                            status="invalid_excluded",
+                            message=f"Excluded invalid score for '{parsed.raw_test_name}': {reason}",
+                        )
+                    )
+                    continue
+
+            score_float = float(parsed.min_score)
+            dedupe_key = (
+                str(result.matched_id),
+                score_float,
+                parsed.alternative_group,
+                parsed.is_mandatory,
+            )
+            if dedupe_key in seen:
+                continue
+            seen.add(dedupe_key)
+            items.append(
+                {
+                    "test_id": str(result.matched_id),
+                    "min_score": score_float,
+                    "alternative_group": parsed.alternative_group,
+                    "is_mandatory": parsed.is_mandatory,
+                }
+            )
+
+        if not items:
+            return None
+        items.sort(
+            key=lambda item: (
+                item["alternative_group"],
+                item["test_id"],
+                item["min_score"],
+                item["is_mandatory"],
+            )
+        )
+        return items
+
+    def _match_required_languages(
+        self,
+        parsed_languages: list[ParsedLanguageRequirement],
+        snapshot: ReferenceDataSnapshot,
+        match_results: list[EntityMatchResult],
+        diagnostics: list[FieldDiagnostic],
+    ) -> list[dict[str, Any]] | None:
+        if not parsed_languages:
+            return None
+
+        lang_strategy = self._strategies["language"]
+        prof_strategy = self._strategies["proficiency_level"]
+        items: list[dict[str, Any]] = []
+        seen: set[tuple[str, str | None, bool]] = set()
+
+        for parsed in parsed_languages:
+            lang_res = lang_strategy.match(parsed.raw_language, snapshot)
+            match_results.append(lang_res)
+            self._record_ambiguous_diagnostic(lang_res, diagnostics)
+            if lang_res.matched_id is None:
+                diagnostics.append(
+                    FieldDiagnostic(
+                        field_name="required_languages",
+                        status="invalid_excluded",
+                        message=f"Required language '{parsed.raw_language}' could not be matched",
+                    )
+                )
+                continue
+
+            prof_id_str: str | None = None
+            if parsed.raw_proficiency_level:
+                prof_res = prof_strategy.match(parsed.raw_proficiency_level, snapshot)
+                match_results.append(prof_res)
+                self._record_ambiguous_diagnostic(prof_res, diagnostics)
+                if prof_res.matched_id is not None:
+                    prof_id_str = str(prof_res.matched_id)
+
+            lang_id_str = str(lang_res.matched_id)
+            dedupe_key = (lang_id_str, prof_id_str, parsed.is_mandatory)
+            if dedupe_key in seen:
+                continue
+            seen.add(dedupe_key)
+            items.append(
+                {
+                    "language_id": lang_id_str,
+                    "min_proficiency_level_id": prof_id_str,
+                    "is_mandatory": parsed.is_mandatory,
+                }
+            )
+
+        if not items:
+            return None
+        items.sort(
+            key=lambda item: (
+                item["language_id"],
+                item["min_proficiency_level_id"] or "",
+                item["is_mandatory"],
+            )
+        )
+        return items
 
     def _match_single(
         self,

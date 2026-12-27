@@ -46,7 +46,7 @@ class RawOpportunityPayload(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    schema_version: Literal["1.0"]
+    schema_version: Literal["1.0", "1.1"]
     title: BoundedText | None = None
     description: BoundedText | None = None
     provider_institution_name: BoundedText | None = None
@@ -64,9 +64,19 @@ class RawOpportunityPayload(BaseModel):
     education_levels: list[BoundedText] = Field(default_factory=list)
     majors: list[BoundedText] = Field(default_factory=list)
     special_statuses: list[BoundedText] = Field(default_factory=list)
+    min_gpa_raw: BoundedText | None = None
+    age_requirement_raw: BoundedText | None = None
+    gender_requirement_raw: BoundedText | None = None
+    country_scope_raw: BoundedText | None = None
+    requires_completed_degree_raw: BoundedText | None = None
+    experience_requirement_raw: BoundedText | None = None
+    required_languages_raw: list[BoundedText] = Field(default_factory=list)
+    required_tests_raw: list[BoundedText] = Field(default_factory=list)
+    funding_type_raw: BoundedText | None = None
+    benefits_raw: list[BoundedText] = Field(default_factory=list)
 
 
-RAW_OPPORTUNITY_PAYLOAD_VERSION: str = "1.0"
+RAW_OPPORTUNITY_PAYLOAD_VERSION: str = "1.1"
 
 
 class Level1FieldSpec(BaseModel):
