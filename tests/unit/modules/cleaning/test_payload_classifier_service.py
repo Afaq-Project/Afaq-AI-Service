@@ -179,18 +179,13 @@ class TestPayloadClassifierService:
         assert res.error_code == ERR_CLEANING_PAYLOAD_INVALID_JSON
         assert res.parsed_payload is None
 
-    @pytest.mark.parametrize(
-        "field_name",
-        ["description", "provider_institution_name"],
-    )
     @pytest.mark.parametrize("bad_value", [None, "", "   ", "ab", " x "])
     def test_ut04_missing_or_short_core_content_is_invalid(
         self,
-        field_name: str,
         bad_value: str | None,
     ) -> None:
         metadata = _make_metadata()
-        payload = _make_valid_payload(**{field_name: bad_value})
+        payload = _make_valid_payload(description=bad_value)
 
         res = self.service.classify_and_map(payload, metadata)
 
@@ -200,12 +195,36 @@ class TestPayloadClassifierService:
 
     def test_ut04_omitted_core_fields_are_invalid(self) -> None:
         metadata = _make_metadata()
-        for omitted in ("description", "provider_institution_name"):
-            payload = _make_valid_payload()
-            del payload[omitted]
-            res = self.service.classify_and_map(payload, metadata)
-            assert res.classification == InputClassification.INVALID
-            assert res.error_code == ERR_CLEANING_CORE_CONTENT_INVALID
+        payload = _make_valid_payload()
+        del payload["description"]
+        res = self.service.classify_and_map(payload, metadata)
+        assert res.classification == InputClassification.INVALID
+        assert res.error_code == ERR_CLEANING_CORE_CONTENT_INVALID
+
+    @pytest.mark.parametrize("bad_value", [None, "", "   ", "ab", " x "])
+    def test_ut04b_missing_or_short_provider_institution_is_incomplete(
+        self,
+        bad_value: str | None,
+    ) -> None:
+        metadata = _make_metadata()
+        payload = _make_valid_payload(provider_institution_name=bad_value)
+
+        res = self.service.classify_and_map(payload, metadata)
+
+        assert res.classification == InputClassification.INCOMPLETE
+        assert res.error_code is None
+        assert "provider_institution_name" in res.missing_fields
+
+    def test_ut04b_omitted_provider_institution_is_incomplete(self) -> None:
+        metadata = _make_metadata()
+        payload = _make_valid_payload()
+        del payload["provider_institution_name"]
+
+        res = self.service.classify_and_map(payload, metadata)
+
+        assert res.classification == InputClassification.INCOMPLETE
+        assert res.error_code is None
+        assert "provider_institution_name" in res.missing_fields
 
     def test_ut05_missing_or_blank_source_url_is_invalid_even_with_metadata_url(
         self,

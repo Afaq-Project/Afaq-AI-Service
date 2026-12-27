@@ -1023,6 +1023,7 @@ class CrawlerService:
                     target, allow_redirects=True
                 )
                 await page.goto(validated.canonical_url, wait_until="domcontentloaded")
+                await cls._wait_for_spa_hydration(page, timeout_ms=10000)
                 return await page.content()
         selector = navigation.get("selector")
         if nav_type == "tab" and selector:
@@ -1037,11 +1038,32 @@ class CrawlerService:
             try:
                 await page.click(selector, timeout=5000)
                 await page.wait_for_load_state("domcontentloaded")
+                await cls._wait_for_spa_hydration(page, timeout_ms=8000)
             except Exception as exc:
                 logger.warning(
                     "Catalog tab activation failed for %s: %s", selector, exc
                 )
         return await page.content()
+
+    @staticmethod
+    async def _wait_for_spa_hydration(page: Page, *, timeout_ms: int = 10000) -> None:
+        """Wait for SPA frameworks (React/Vue/Next) to hydrate and fetch initial data."""
+        idle_timeout = min(max(timeout_ms, 2000), 8000)
+        try:
+            await page.wait_for_load_state("networkidle", timeout=idle_timeout)
+        except Exception:
+            logger.debug(
+                "networkidle wait timed out after %dms; continuing", idle_timeout
+            )
+        try:
+            await page.wait_for_function(
+                "() => document.body && document.body.innerText.trim().length >= 80",
+                timeout=4000,
+            )
+        except Exception:
+            logger.debug(
+                "SPA body hydration wait timed out; continuing with current DOM"
+            )
 
     # [OMA-W005-T013] DOM-level static unhiding helper using BeautifulSoup
     @classmethod
@@ -1518,6 +1540,8 @@ class CrawlerService:
                             logger.debug(
                                 "Selector %s not found within 5s", wait_for_selector
                             )
+                    else:
+                        await self._wait_for_spa_hydration(page, timeout_ms=timeout_ms)
 
                     if unhide_tabs:
                         await self.unhide_tabs_in_page(page)

@@ -329,14 +329,12 @@ class PayloadClassifierService:
         validated: _RawOpportunityPayloadBase,
         metadata: RawRecordMetadata,
     ) -> Phase2Assessment:
-        if not self._has_min_text(validated.description) or not self._has_min_text(
-            validated.provider_institution_name
-        ):
+        if not self._has_min_text(validated.description):
             return self._invalid_assessment(
                 metadata=metadata,
                 error_code=ERR_CLEANING_CORE_CONTENT_INVALID,
                 field_name="description",
-                message="Core content (description or provider_institution_name) is missing or too short",
+                message="Core content (description) is missing or too short",
             )
 
         if not self._is_valid_http_url(validated.source_url):
@@ -357,6 +355,16 @@ class PayloadClassifierService:
                     field_name="title",
                     status="missing",
                     message="Title is missing or <= 2 characters after trimming",
+                )
+            )
+
+        if not self._has_min_text(validated.provider_institution_name):
+            missing_fields.append("provider_institution_name")
+            diagnostics.append(
+                FieldDiagnostic(
+                    field_name="provider_institution_name",
+                    status="missing",
+                    message="Provider institution name is missing or too short after trimming",
                 )
             )
 
