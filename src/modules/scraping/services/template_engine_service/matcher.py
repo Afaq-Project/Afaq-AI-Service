@@ -230,7 +230,19 @@ def extract_first_value(context: BeautifulSoup | Any, field_name: str, sel: str)
         } and (node.has_attr("src") or node.has_attr("data-src")):
             val = str(node.get("src") or node.get("data-src", "")).strip()
         else:
-            val = node.get_text(strip=True)
+            sep = (
+                "\n"
+                if field_name
+                in {
+                    "content",
+                    "description",
+                    "eligibility_text",
+                    "benefits_raw",
+                    "funding_description",
+                }
+                else " "
+            )
+            val = node.get_text(separator=sep, strip=True)
 
         if val:
             return val
@@ -251,12 +263,12 @@ def extract_list_values(context: BeautifulSoup | Any, sel: str) -> list[str]:
             li_nodes = node.find_all("li")
             if li_nodes:
                 for li in li_nodes:
-                    val = li.get_text(strip=True)
+                    val = li.get_text(separator=" ", strip=True)
                     if val and val not in seen:
                         seen.add(val)
                         values.append(val)
                 continue
-        val = node.get_text(strip=True)
+        val = node.get_text(separator=" ", strip=True)
         if val and val not in seen:
             seen.add(val)
             values.append(val)

@@ -241,11 +241,13 @@ class PaginationService:
             if not isinstance(known_card_ids, set)
             else known_card_ids
         )
-        total_cards = len(current_cards)
-        if total_cards == 0:
+        normalized_cards = [
+            c.strip() for c in current_cards if isinstance(c, str) and c.strip()
+        ]
+        if not normalized_cards:
             return 0, consecutive_existing_pages, False
 
-        new_cards_count = sum(1 for c in current_cards if c.strip() not in known_set)
+        new_cards_count = sum(1 for c in normalized_cards if c not in known_set)
 
         if new_cards_count == 0:
             new_consecutive = consecutive_existing_pages + 1

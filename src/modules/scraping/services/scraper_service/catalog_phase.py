@@ -371,11 +371,16 @@ async def crawl_catalog_phase(
                 total_discovered += saved_count
 
             card_identifiers = [
-                c.get("card_title_preview")
-                or c.get("title")
-                or c.get("discovered_url")
-                or c.get("url")
+                ident
                 for c in discovered_cards
+                if (
+                    ident := (
+                        c.get("card_title_preview")
+                        or c.get("title")
+                        or c.get("discovered_url")
+                        or c.get("url")
+                    )
+                )
             ]
             step_result = pagination_service.evaluate_step(
                 state=state,

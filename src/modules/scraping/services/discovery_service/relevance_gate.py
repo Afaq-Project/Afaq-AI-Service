@@ -114,6 +114,16 @@ class PlatformDiscoveryOutput(BaseModel):
             raise ValueError("page_role is required for Level 0 discovery")
         data = dict(data)
         data["page_role"] = role
+        if data.get("pagination_config") is None:
+            data["pagination_config"] = {}
+        if data.get("catalog_navigation") is None:
+            data["catalog_navigation"] = {}
+        if data.get("supported_languages") is None:
+            data["supported_languages"] = ["ar", "en"]
+        if data.get("pagination_type") is None:
+            data["pagination_type"] = "none"
+        if data.get("ordering_strategy") is None:
+            data["ordering_strategy"] = "unknown"
         return data
 
     @model_validator(mode="after")
