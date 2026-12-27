@@ -39,7 +39,7 @@ else
     TMP_SCHEMA="$(mktemp /tmp/schema.python.XXXXXX.prisma)"
 
     if command -v curl >/dev/null 2>&1; then
-        curl -fsSL "${SCHEMA_URL}" -o "${TMP_SCHEMA}"
+        curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "${SCHEMA_URL}" -o "${TMP_SCHEMA}"
     else
         uv run python -c "import sys, urllib.request; urllib.request.urlretrieve(sys.argv[1], sys.argv[2])" \
             "${SCHEMA_URL}" "${TMP_SCHEMA}"
